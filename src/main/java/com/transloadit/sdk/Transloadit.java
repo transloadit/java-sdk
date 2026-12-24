@@ -329,7 +329,7 @@ public class Transloadit {
      */
     public AssemblyResponse getAssembly(String id) throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new AssemblyResponse(request.get("/assemblies/" + id));
+        return new AssemblyResponse(request.get("/assemblies/" + Request.escapePathSegment(id)));
     }
 
     /**
@@ -405,7 +405,7 @@ public class Transloadit {
      */
     public Response getTemplate(String id) throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new Response(request.get("/templates/" + id));
+        return new Response(request.get("/templates/" + Request.escapeTemplateId(id)));
     }
 
     /**
@@ -421,7 +421,7 @@ public class Transloadit {
     public Response updateTemplate(String id, Map<String, Object> options)
             throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new Response(request.put("/templates/" + id, options));
+        return new Response(request.put("/templates/" + Request.escapeTemplateId(id), options));
     }
 
     /**
@@ -436,7 +436,7 @@ public class Transloadit {
     public Response deleteTemplate(String id)
             throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new Response(request.delete("/templates/" + id, new HashMap<String, Object>()));
+        return new Response(request.delete("/templates/" + Request.escapeTemplateId(id), new HashMap<String, Object>()));
     }
 
     /**
@@ -480,7 +480,8 @@ public class Transloadit {
     public Response getBill(int month, int year)
             throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new Response(request.get("/bill/" + year + String.format("-%02d", month)));
+        return new Response(request.get("/bill/"
+                + Request.escapePathSegment(year + String.format("-%02d", month))));
     }
 
     /**
