@@ -2,6 +2,7 @@ package com.transloadit.sdk;
 
 import com.transloadit.sdk.exceptions.LocalOperationException;
 import com.transloadit.sdk.exceptions.RequestException;
+import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
@@ -64,6 +65,26 @@ public class Request {
         this.qualifiedErrorsForRetry = transloadit.getQualifiedErrorsForRetry();
         this.retryDelay = transloadit.getRetryDelay();
         this.version = transloadit.getVersionInfo();
+    }
+
+    /**
+     * Makes this request fail instead of following a redirect to another scheme, host or port.
+     */
+    void refuseRedirectsToOtherHosts() {
+        httpClient = httpClient.newBuilder().addNetworkInterceptor(chain -> {
+            Response response = chain.proceed(chain.request());
+            String location = response.header("Location");
+            if (response.isRedirect() && location != null) {
+                HttpUrl from = chain.request().url();
+                HttpUrl to = from.resolve(location);
+                if (to != null && !(to.scheme().equals(from.scheme()) && to.host().equals(from.host())
+                        && to.port() == from.port())) {
+                    response.close();
+                    throw new IOException("Refused to follow a redirect to another host.");
+                }
+            }
+            return response;
+        }).build();
     }
 
     /**

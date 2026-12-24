@@ -1,5 +1,6 @@
 package com.transloadit.sdk;
 
+import javax.net.ServerSocketFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -10,16 +11,25 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Local test server that records every request line exactly as it was received.
  */
 class RequestLineServer implements AutoCloseable {
     final List<String> requestLines = new CopyOnWriteArrayList<String>();
-    private final ServerSocket socket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+    final AtomicInteger connections = new AtomicInteger();
+    private final ServerSocket socket;
+    private final String scheme;
     private volatile String response;
 
     RequestLineServer() throws IOException {
+        this("http", ServerSocketFactory.getDefault());
+    }
+
+    RequestLineServer(String scheme, ServerSocketFactory socketFactory) throws IOException {
+        this.scheme = scheme;
+        this.socket = socketFactory.createServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
         respondWith("200 OK", "", "{}");
         Thread thread = new Thread(this::serve);
         thread.setDaemon(true);
@@ -31,17 +41,18 @@ class RequestLineServer implements AutoCloseable {
     }
 
     String getUrl() {
-        return "http://127.0.0.1:" + getPort();
+        return scheme + "://127.0.0.1:" + getPort();
     }
 
     void respondWith(String status, String header, String body) {
-        response = "HTTP/1.1 " + status + "\r\n" + header + "Connection: close\r\nContent-Length: " + body.length()
-                + "\r\n\r\n" + body;
+        response = "HTTP/1.1 " + status + "\r\n" + header + "Connection: close\r\nContent-Length: "
+                + body.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n" + body;
     }
 
     private void serve() {
         while (!socket.isClosed()) {
             try (Socket client = socket.accept()) {
+                connections.incrementAndGet();
                 InputStream in = client.getInputStream();
                 String requestLine = readLine(in);
                 if (requestLine.isEmpty()) {
