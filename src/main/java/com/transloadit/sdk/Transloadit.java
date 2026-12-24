@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
@@ -480,7 +481,7 @@ public class Transloadit {
     public Response getBill(int month, int year)
             throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new Response(request.get("/bill/" + year + String.format("-%02d", month)));
+        return new Response(request.get("/bill/" + year + String.format(Locale.ROOT, "-%02d", month)));
     }
 
     /**
