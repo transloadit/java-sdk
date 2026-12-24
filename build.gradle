@@ -39,11 +39,30 @@ dependencies {
 }
 
 test {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags 'api-coverage'
+    }
     testLogging {
         events "passed", "skipped", "failed"
     }
     finalizedBy jacocoTestReport
+}
+
+tasks.register('apiCoverage', Test) {
+    group = 'verification'
+    description = 'Compares the requests of the SDK with the public OpenAPI document.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    filter {
+        includeTestsMatching 'com.transloadit.sdk.ApiCoverageTest'
+    }
+    testLogging {
+        events "passed", "failed"
+        exceptionFormat "full"
+        showStandardStreams = true
+    }
+    outputs.upToDateWhen { false }
 }
 
 tasks.register('sourcesJar', Jar) {

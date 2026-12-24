@@ -25,6 +25,8 @@ TRANSLOADIT_SECRET=your-secret
 
 Without these variables the tests are skipped automatically.
 
+`./gradlew apiCoverage` compares the requests the SDK sends to a loopback server with the [public OpenAPI document](https://api2.transloadit.com/openapi.json), or with a local copy named by `TRANSLOADIT_OPENAPI`. It fails when the result differs from `src/test/resources/api-coverage-baseline.txt`; run `UPDATE_API_COVERAGE=1 ./gradlew apiCoverage` to update that file. New public methods of the client and of the classes it returns need a sample call or a `noRequest()` entry in `ApiCoverageTest`, which `./gradlew check` also verifies.
+
 ## Pull Requests
 
 - Keep PRs focused. For larger refactors, open an issue first to discuss the approach.

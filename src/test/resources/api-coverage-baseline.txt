@@ -1,0 +1,56 @@
+missing api2.add-dam-portal-files
+missing api2.assembly-stats
+missing api2.bulk-delete-dam-assets
+missing api2.bulk-move-dam-assets
+missing api2.create-auth-key
+missing api2.create-dam-portal
+missing api2.create-dam-portal-link
+missing api2.create-template-credential
+missing api2.delete-auth-key
+missing api2.delete-dam-asset
+missing api2.delete-dam-portal
+missing api2.delete-template-credential
+missing api2.get-dam-asset
+missing api2.get-dam-portal
+missing api2.get-template-credential
+missing api2.issue-bearer-token
+missing api2.list-assembly-notifications
+missing api2.list-audit-log
+missing api2.list-auth-key-scopes
+missing api2.list-auth-keys
+missing api2.list-dam-assets
+missing api2.list-dam-folders
+missing api2.list-dam-portal-links
+missing api2.list-dam-portals
+missing api2.list-priority-job-slots
+missing api2.list-template-credential-types
+missing api2.list-template-credentials
+missing api2.list-template-cron-runs
+missing api2.move-dam-asset
+missing api2.move-dam-entry
+missing api2.priority-job-slot-stats
+missing api2.replace-assembly
+missing api2.replay-assembly
+missing api2.replay-assembly-notification
+missing api2.revoke-dam-portal-link
+missing api2.show-auth-key-secret
+missing api2.update-auth-key
+missing api2.update-dam-portal
+missing api2.update-template-credential
+outside POST /assemblies/{assemblyId} <- Assembly.save(), Assembly.save(boolean)
+resumable tusd.create-upload <- Assembly.save()
+resumable tusd.delete-upload
+resumable tusd.download-upload
+resumable tusd.get-upload-offset <- Assembly.resumeUploads()
+resumable tusd.options
+resumable tusd.patch-upload <- Assembly.resumeUploads(), Assembly.save()
+supported api2.cancel-assembly <- Transloadit.cancelAssembly(String)
+supported api2.create-assembly <- Assembly.save(boolean)
+supported api2.create-template <- Template.save()
+supported api2.delete-template <- Transloadit.deleteTemplate(String)
+supported api2.get-assembly <- Transloadit.getAssembly(String), Transloadit.getAssemblyByUrl(String)
+supported api2.get-bill <- Transloadit.getBill(int, int)
+supported api2.get-template <- Transloadit.getTemplate(String)
+supported api2.list-assemblies <- Transloadit.listAssemblies(), Transloadit.listAssemblies(Map)
+supported api2.list-templates <- Transloadit.listTemplates(), Transloadit.listTemplates(Map)
+supported api2.update-template <- Transloadit.updateTemplate(String, Map)
