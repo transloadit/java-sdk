@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -293,6 +294,32 @@ public class TransloaditTest extends MockHttpService {
 
         Response bill = transloadit.getBill(9, 2016);
         Assertions.assertEquals(bill.json().get("invoice_id"), "76fe5df1c93a0a530f3e583805cf98b4");
+    }
+
+    /**
+     * Verifies that {@link Transloadit#getBill(int, int)} requests the month in ASCII digits, even if the default
+     * locale uses other digits.
+     *
+     * @throws LocalOperationException if building the request goes wrong.
+     * @throws RequestException        if communication with the server goes wrong.
+     * @throws IOException             if Test resource "bill.json" is missing.
+     */
+    @Test
+    public void getBillWithNonAsciiDigitLocale() throws LocalOperationException, RequestException, IOException {
+        mockServerClient.when(HttpRequest.request()
+                        .withPath("/bill/2016-09").withMethod("GET"))
+                .respond(HttpResponse.response().withBody(getJson("bill.json")));
+
+        Locale defaultLocale = Locale.getDefault(Locale.Category.FORMAT);
+        Response bill;
+        try {
+            Locale.setDefault(Locale.Category.FORMAT, Locale.forLanguageTag("th-TH-u-nu-thai"));
+            Assertions.assertNotEquals("09", String.format("%02d", 9));  // verify, that the locale has an effect
+            bill = transloadit.getBill(9, 2016);
+        } finally {
+            Locale.setDefault(Locale.Category.FORMAT, defaultLocale);
+        }
+        Assertions.assertEquals("76fe5df1c93a0a530f3e583805cf98b4", bill.json().get("invoice_id"));
     }
 
     /**

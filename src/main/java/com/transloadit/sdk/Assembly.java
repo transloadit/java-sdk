@@ -507,7 +507,9 @@ public class Assembly extends OptionsBuilder {
         while (!uploads.isEmpty()) {
             final TusUpload tusUpload = uploads.remove(0);
             TusUploadRunnable tusUploadRunnable = new TusUploadRunnable(tusClient, tusUpload, uploadChunkSize, this);
-            threadList.add(tusUploadRunnable);
+            synchronized (threadList) {
+                threadList.add(tusUploadRunnable);
+            }
             executor.execute(tusUploadRunnable);
         }
         executor.shutdown();
@@ -668,8 +670,7 @@ public class Assembly extends OptionsBuilder {
      * @throws LocalOperationException - If the pause operation fails inside the upload runnable.
      */
     public void pauseUploads() throws LocalOperationException {
-        for (TusUploadRunnable thread : threadList) {
-            int index = threadList.indexOf(thread);
+        for (TusUploadRunnable thread : copyThreadList()) {
             thread.setPaused();
         }
     }
@@ -681,8 +682,20 @@ public class Assembly extends OptionsBuilder {
      * @throws RequestException - If the resume operation fails on the server side.
      */
     public void resumeUploads() throws LocalOperationException, RequestException {
-        for (TusUploadRunnable thread : threadList) {
+        for (TusUploadRunnable thread : copyThreadList()) {
             thread.setUnPaused();
+        }
+    }
+
+    /**
+     * Copies the thread list, because uploads can start and finish while it is being iterated.
+     * The lock is not held during iteration, as resuming sends requests.
+     *
+     * @return the current upload threads
+     */
+    private List<TusUploadRunnable> copyThreadList() {
+        synchronized (threadList) {
+            return new ArrayList<TusUploadRunnable>(threadList);
         }
     }
 
@@ -723,7 +736,10 @@ public class Assembly extends OptionsBuilder {
         if (executor != null) {
             executor.shutdownNow();
         }
-        runnableAssemblyListener.onError(e);
+        // The listener is only set once uploads have been started.
+        if (runnableAssemblyListener != null) {
+            runnableAssemblyListener.onError(e);
+        }
     }
 
     /**
@@ -731,8 +747,10 @@ public class Assembly extends OptionsBuilder {
      *
      * @param tusUploadThread a Upload Thread instance
      */
-    synchronized void removeThreadFromList(TusUploadRunnable tusUploadThread) {
-        threadList.remove(tusUploadThread);
+    void removeThreadFromList(TusUploadRunnable tusUploadThread) {
+        synchronized (threadList) {
+            threadList.remove(tusUploadThread);
+        }
     }
 
     /**

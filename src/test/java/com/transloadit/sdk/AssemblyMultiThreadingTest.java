@@ -23,6 +23,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.Arrays;
 
 import static org.mockserver.model.RegexBody.regex;
 
@@ -296,6 +297,41 @@ public class AssemblyMultiThreadingTest extends MockHttpService {
         String errorMessage = "Uploads aborted";
         String exceptionMessage = exceptionArgumentCaptor.getValue().getMessage();
         Assertions.assertEquals(errorMessage, exceptionMessage);
+    }
+
+    /**
+     * Verifies, that {@link Assembly#abortUploads()} does not fail if no upload has been started.
+     */
+    @Test
+    public void abortUploadsWithoutStartedUpload() {
+        Assertions.assertDoesNotThrow(() -> assembly.abortUploads());
+    }
+
+    /**
+     * Verifies, that {@link Assembly#resumeUploads()} resumes all uploads, even if an upload thread finishes and removes
+     * itself in the meantime.
+     * @throws LocalOperationException - If a local non-http operation fails.
+     * @throws RequestException -  If a request to Transloadit server fails.
+     */
+    @Test
+    public void resumeUploadsWhileUploadFinishes() throws LocalOperationException, RequestException {
+        TusUploadRunnable finishing = Mockito.mock(TusUploadRunnable.class);
+        TusUploadRunnable second = Mockito.mock(TusUploadRunnable.class);
+        TusUploadRunnable third = Mockito.mock(TusUploadRunnable.class);
+        assembly.threadList.addAll(Arrays.asList(finishing, second, third));
+
+        Mockito.doAnswer(invocation -> {
+            Thread uploadThread = new Thread(() -> assembly.removeThreadFromList(finishing));
+            uploadThread.start();
+            uploadThread.join(5000);
+            Assertions.assertFalse(uploadThread.isAlive(), "resuming must not block upload threads");
+            return null;
+        }).when(finishing).setUnPaused();
+
+        assembly.resumeUploads();
+
+        Mockito.verify(second).setUnPaused();
+        Mockito.verify(third).setUnPaused();
     }
 
     /**
