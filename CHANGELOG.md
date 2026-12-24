@@ -1,3 +1,8 @@
+### 2.2.5 / 2026-12-28
+
+- IDs are now escaped in request addresses. An empty ID, `.` and `..` throw a `LocalOperationException`. Pass IDs unescaped.
+- Assembly URLs must point to an Assembly at the Transloadit API or the configured host. Others throw a `LocalOperationException` before a request is sent.
+
 ### 2.2.4 / 2025-10-28
 
 - Bundle chameleon.jpg in the repository and enable the `directUploadOriginalStepProducesResult` integration test via `JAVA_SDK_E2E`.
