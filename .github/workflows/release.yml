@@ -9,11 +9,16 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+      - name: Download JDK
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/jdk.tar.gz" https://cdn.azul.com/zulu/bin/zulu8.98.0.201-ca-jdk8.0.514-linux_x64.tar.gz
+          echo "16a4c55c3061ee41e94edb109f5aea1c55a2952d37e25e215d478b8347350860  $RUNNER_TEMP/jdk.tar.gz" | sha256sum -c -
       - name: Set up JDK
-        uses: actions/setup-java@v2
+        uses: actions/setup-java@v4
         with:
-          java-version: '8'
-          distribution: 'adopt'
+          java-version: '8.0.514'
+          distribution: 'jdkfile'
+          jdkFile: ${{ runner.temp }}/jdk.tar.gz
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
       - name: Publish package to Maven Repository
