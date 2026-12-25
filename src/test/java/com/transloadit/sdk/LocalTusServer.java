@@ -11,6 +11,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -57,6 +59,8 @@ class LocalTusServer implements AutoCloseable {
     }
 
     final List<Upload> uploads = new CopyOnWriteArrayList<Upload>();
+    // Status codes for the next requests asking for an offset.
+    final Queue<Integer> offsetFailures = new ConcurrentLinkedQueue<Integer>();
     final AtomicInteger patchRequests = new AtomicInteger();
     final AtomicInteger droppedConnections = new AtomicInteger();
     private final AtomicInteger dropAfterBytes = new AtomicInteger(-1);
@@ -83,6 +87,16 @@ class LocalTusServer implements AutoCloseable {
         dropAfterBytes.set(bytes);
     }
 
+    /**
+     * Adds an upload.
+     * @param upload the upload
+     * @return its index, which is part of its address
+     */
+    synchronized int add(Upload upload) {
+        uploads.add(upload);
+        return uploads.size() - 1;
+    }
+
     private void handleAssembly(HttpExchange exchange) throws IOException {
         drain(exchange.getRequestBody());
         String url = getUrl() + exchange.getRequestURI().getPath();
@@ -96,12 +110,17 @@ class LocalTusServer implements AutoCloseable {
     private void handleTus(HttpExchange exchange) throws IOException {
         String path = exchange.getRequestURI().getPath();
         if (path.equals("/files")) {
-            uploads.add(new Upload(exchange.getRequestHeaders().getFirst("Upload-Metadata")));
-            exchange.getResponseHeaders().set("Location", getUrl() + "/files/" + (uploads.size() - 1));
+            int index = add(new Upload(exchange.getRequestHeaders().getFirst("Upload-Metadata")));
+            exchange.getResponseHeaders().set("Location", getUrl() + "/files/" + index);
             respond(exchange, 201);
             return;
         }
 
+        Integer failure = exchange.getRequestMethod().equals("HEAD") ? offsetFailures.poll() : null;
+        if (failure != null) {
+            respond(exchange, failure);
+            return;
+        }
         Upload upload = uploads.get(Integer.parseInt(path.substring("/files/".length())));
         if (!exchange.getRequestMethod().equals("HEAD")) {
             patchRequests.incrementAndGet();

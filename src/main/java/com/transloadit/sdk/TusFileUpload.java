@@ -12,18 +12,22 @@ import java.io.IOException;
  */
 class TusFileUpload extends TusUpload {
     private final File file;
+    private final long lastModified;
 
     TusFileUpload(File file) throws FileNotFoundException {
         super(file);
         this.file = file;
+        this.lastModified = file.lastModified();
     }
 
     /**
      * Closes the current input stream and opens the file again.
+     * @return false if the file is not the same any more as when it was opened first
      * @throws IOException if the file cannot be opened
      */
-    void reopen() throws IOException {
+    boolean reopen() throws IOException {
         getInputStream().close();
         setInputStream(new FileInputStream(file));
+        return file.length() == getSize() && file.lastModified() == lastModified;
     }
 }

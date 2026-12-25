@@ -128,6 +128,7 @@ public class Assembly extends OptionsBuilder {
      * will override the content of the
      * existing name. This also means that previously added and similarly named
      * {@link java.io.File Files} will be replaced.
+     * An input stream cannot be read again, so only uploads of a {@link java.io.File} are continued after an error.
      *
      * @param inputStream {@link InputStream} the file to be uploaded.
      * @param name        {@link String} the field name of the file when submitted
@@ -676,10 +677,11 @@ public class Assembly extends OptionsBuilder {
     }
 
     /***
-     * Resume parallel file uploads.
+     * Resume parallel file uploads. This does not wait for the server: failing requests are retried
+     * and finally reported to {@link AssemblyListener#onError(Exception)}.
      *
-     * @throws LocalOperationException - If the resume operation fails inside the upload runnable.
-     * @throws RequestException - If the resume operation fails on the server side.
+     * @throws LocalOperationException - Not thrown any more, only declared for compatibility.
+     * @throws RequestException - Not thrown any more, only declared for compatibility.
      */
     public void resumeUploads() throws LocalOperationException, RequestException {
         for (TusUploadRunnable thread : copyThreadList()) {
@@ -689,7 +691,7 @@ public class Assembly extends OptionsBuilder {
 
     /**
      * Copies the thread list, because uploads can start and finish while it is being iterated.
-     * The lock is not held during iteration, as resuming sends requests.
+     * The lock is not held during iteration, so that uploads are not blocked.
      *
      * @return the current upload threads
      */
@@ -734,7 +736,9 @@ public class Assembly extends OptionsBuilder {
      */
     protected void abortUploads(Exception e) {
         if (executor != null) {
-            executor.shutdownNow();
+            for (Runnable queued : executor.shutdownNow()) {
+                ((TusUploadRunnable) queued).closeFile();
+            }
         }
         // The listener is only set once uploads have been started.
         if (runnableAssemblyListener != null) {
