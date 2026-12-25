@@ -33,6 +33,8 @@ class TusUploadRunnable implements Runnable {
     protected volatile boolean isFinishedPermanently = false;
     // The last attempt failed and the next one has not opened a new uploader yet.
     private volatile boolean isRetryPending = false;
+    // Something has been sent with the current uploader, so it is not at the offset it was opened with any more.
+    private volatile boolean hasSentChunk = false;
     // Offset up to which the upload has been counted as progress.
     private long countedOffset;
     protected final Object lock;
@@ -112,6 +114,7 @@ class TusUploadRunnable implements Runnable {
             uploader.setChunkSize(uploadChunkSize);
         }
         tusUploader = uploader;
+        hasSentChunk = false;
         isRetryPending = false;
         // Bytes which did not reach the server are going to be sent and counted again.
         long correction = uploader.getOffset() - countedOffset;
@@ -146,6 +149,7 @@ class TusUploadRunnable implements Runnable {
 
                         if (!isPaused) {
                             isUploading = true;
+                            hasSentChunk = true;
                             uploadedChunk = tusUploader.uploadChunk();
                             if (uploadedChunk > -1) {
                                 countedOffset += uploadedChunk;
@@ -199,13 +203,15 @@ class TusUploadRunnable implements Runnable {
      */
     public void setUnPaused() throws LocalOperationException, RequestException {
         // Prohibits an attempt of resuming a finished upload. A pending retry opens its own uploader.
-        if (uploadHasBeenStarted && !isFinishedPermanently && !isRetryPending) {
+        // An unused uploader is kept, because seeking again without reading would skip a part of an input stream.
+        if (uploadHasBeenStarted && !isFinishedPermanently && !isRetryPending && hasSentChunk) {
             try {
                 if (tusUpload instanceof TusFileUpload) {
                     // Seeking twice without reading in between would end up at a wrong position.
                     ((TusFileUpload) tusUpload).reopen();
                 }
                 this.tusUploader = this.tusClient.resumeUpload(tusUpload);
+                hasSentChunk = false;
                 if (uploadChunkSize > 0) {
                     tusUploader.setChunkSize(uploadChunkSize);
                 }

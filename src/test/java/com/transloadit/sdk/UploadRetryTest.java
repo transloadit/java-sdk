@@ -173,6 +173,29 @@ public class UploadRetryTest {
     }
 
     /**
+     * An input stream continues at the right position, if it is paused again before anything has been sent.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void pauseStreamTwiceWithoutSending() throws Exception {
+        pauseDuringUpload = true;
+        assembly.addFile(new ByteArrayInputStream(content), "field");
+        assembly.save(true);
+        await(paused::get);
+
+        TusUploadRunnable upload = assembly.threadList.get(0);
+        paused.set(false);
+        // The upload thread cannot continue before the lock is released, so it finds itself paused again.
+        synchronized (upload.lock) {
+            assembly.resumeUploads();
+            assembly.pauseUploads();
+        }
+        await(paused::get);
+        assembly.resumeUploads();
+        assertUploadCompletes();
+    }
+
+    /**
      * An upload, which was paused while its connection was broken, stays paused and can be resumed.
      * @throws Exception if the test fails
      */
