@@ -325,6 +325,7 @@ public class Assembly extends OptionsBuilder {
     protected void processTusFiles(String assemblyUrl, String tusUrl) throws IOException {
         tusClient.setUploadCreationURL(new URL(tusUrl));
         tusClient.enableResuming(tusURLStore);
+        tusClient.enableRemoveFingerprintOnSuccess();
 
         for (Map.Entry<String, File> entry : files.entrySet()) {
             processTusFile(entry.getValue(), entry.getKey(), assemblyUrl);
@@ -381,6 +382,8 @@ public class Assembly extends OptionsBuilder {
 
     protected void processTusFile(File file, String fieldName, String assemblyUrl) throws IOException {
         TusUpload upload = getTusUploadInstance(file);
+        // An upload belongs to one field of one Assembly and must not be continued for another one.
+        upload.setFingerprint(String.format("%s-%s-%s", fieldName, upload.getFingerprint(), assemblyUrl));
 
         Map<String, String> metadata = new HashMap<String, String>();
         metadata.put("filename", file.getName());

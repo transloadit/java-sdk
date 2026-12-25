@@ -1,0 +1,231 @@
+package com.transloadit.sdk;
+
+import io.tus.java.client.TusURLStore;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+
+/**
+ * Checks against a local server which uploads are continued, if Assemblies share a store for upload addresses.
+ */
+public class UploadStoreTest {
+    private static final int SIZE = 200000;
+
+    @TempDir
+    Path directory;
+
+    private final byte[] content = new byte[SIZE];
+    private final Map<String, URL> addresses = new ConcurrentHashMap<String, URL>();
+    private final TusURLStore store = new TusURLStore() {
+        @Override
+        public void set(String fingerprint, URL url) {
+            addresses.put(fingerprint, url);
+        }
+
+        @Override
+        public URL get(String fingerprint) {
+            return addresses.get(fingerprint);
+        }
+
+        @Override
+        public void remove(String fingerprint) {
+            addresses.remove(fingerprint);
+        }
+    };
+    private LocalTusServer server;
+    private File file;
+
+    /**
+     * Starts the server and creates the file.
+     * @throws IOException if the server cannot be started.
+     */
+    @BeforeEach
+    public void setUp() throws IOException {
+        new Random(1).nextBytes(content);
+        file = Files.write(directory.resolve("upload.bin"), content).toFile();
+        server = new LocalTusServer();
+    }
+
+    /**
+     * Stops the server.
+     */
+    @AfterEach
+    public void tearDown() {
+        server.close();
+    }
+
+    /**
+     * Each Assembly gets its own upload of the same file.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void secondAssemblyGetsItsFile() throws Exception {
+        Assembly first = newAssembly();
+        first.addFile(file, "field");
+        String firstUrl = first.save(true).getSslUrl();
+        awaitUploads(first);
+        Assembly second = newAssembly();
+        second.addFile(file, "field");
+        String secondUrl = second.save(true).getSslUrl();
+        awaitUploads(second);
+
+        Assertions.assertEquals(2, server.uploads.size());
+        assertUpload(0, firstUrl, "field");
+        assertUpload(1, secondUrl, "field");
+    }
+
+    /**
+     * An address stored by an older version, whose fingerprint is only path and size, is not used.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void addressOfOlderVersionIsIgnored() throws Exception {
+        String oldFingerprint = file.getAbsolutePath() + "-" + SIZE;
+        addresses.put(oldFingerprint, new URL(server.getUrl() + "/files/0"));
+        server.uploads.add(new LocalTusServer.Upload("assembly_url b2xk"));
+        Assembly assembly = newAssembly();
+        assembly.addFile(file, "field");
+        String url = assembly.save(true).getSslUrl();
+        awaitUploads(assembly);
+
+        Assertions.assertEquals(0, server.uploads.get(0).getBytes().length);
+        assertUpload(1, url, "field");
+    }
+
+    /**
+     * The same file can be added to two fields of an Assembly.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void sameFileInTwoFields() throws Exception {
+        Assembly assembly = newAssembly();
+        assembly.setMaxParallelUploads(1);
+        assembly.addFile(file, "a");
+        assembly.addFile(file, "b");
+        String url = assembly.save(true).getSslUrl();
+        awaitUploads(assembly);
+
+        Assertions.assertEquals(2, server.uploads.size());
+        String firstField = server.uploads.get(0).getMetadata("fieldname");
+        assertUpload(0, url, firstField);
+        assertUpload(1, url, firstField.equals("a") ? "b" : "a");
+    }
+
+    /**
+     * Stored addresses are removed once the upload has succeeded.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void addressIsRemovedAfterSuccess() throws Exception {
+        Assembly assembly = newAssembly();
+        assembly.addFile(file, "field");
+        assembly.addFile(Files.newInputStream(file.toPath()), "stream");
+        assembly.save(true);
+        awaitUploads(assembly);
+
+        Assertions.assertEquals(2, server.uploads.size());
+        Assertions.assertTrue(addresses.isEmpty(), addresses.toString());
+    }
+
+    /**
+     * An interrupted upload is continued for the same Assembly.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void sameAssemblyContinuesUpload() throws Exception {
+        Assembly interrupted = newAssembly();
+        interrupted.assemblyListener = listenerAt(50000, interrupted::abortUploads);
+        interrupted.addFile(file, "field");
+        String url = interrupted.save(true).getSslUrl();
+        awaitUploads(interrupted);
+        int offset = server.uploads.get(0).getBytes().length;
+        Assertions.assertTrue(offset > 0 && offset < SIZE, "offset " + offset);
+
+        Assembly continued = newAssembly();
+        continued.setAssemblyId(interrupted.getClientSideGeneratedAssemblyID());
+        continued.addFile(file, "field");
+        continued.save(true);
+        awaitUploads(continued);
+
+        Assertions.assertEquals(1, server.uploads.size());
+        assertUpload(0, url, "field");
+    }
+
+    /**
+     * An upload can be resumed if it was paused after its last byte, when its address is not stored any more.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void resumeAfterLastByte() throws Exception {
+        AtomicBoolean paused = new AtomicBoolean();
+        Assembly assembly = newAssembly();
+        assembly.assemblyListener = listenerAt(SIZE, assembly::pauseUploads);
+        Mockito.doAnswer(invocation -> {
+            paused.set(true);
+            return null;
+        }).when(assembly.assemblyListener).onFileUploadPaused(Mockito.any());
+        assembly.addFile(file, "field");
+        String url = assembly.save(true).getSslUrl();
+        await(paused::get);
+        assembly.resumeUploads();
+        awaitUploads(assembly);
+
+        assertUpload(0, url, "field");
+        Assertions.assertTrue(addresses.isEmpty(), addresses.toString());
+    }
+
+    private interface Action {
+        void run() throws Exception;
+    }
+
+    private static AssemblyListener listenerAt(long bytes, Action action) {
+        AtomicBoolean done = new AtomicBoolean();
+        AssemblyListener listener = Mockito.mock(AssemblyListener.class);
+        Mockito.doAnswer(invocation -> {
+            if (invocation.<Long>getArgument(0) >= bytes && done.compareAndSet(false, true)) {
+                action.run();
+            }
+            return null;
+        }).when(listener).onFileUploadProgress(Mockito.anyLong(), Mockito.anyLong());
+        return listener;
+    }
+
+    private Assembly newAssembly() {
+        Assembly assembly = new Assembly(new Transloadit("KEY", "SECRET", server.getUrl()));
+        assembly.setUploadChunkSize(1000);
+        assembly.setTusURLStore(store);
+        return assembly;
+    }
+
+    private void assertUpload(int index, String assemblyUrl, String field) {
+        Assertions.assertEquals(assemblyUrl, server.uploads.get(index).getMetadata("assembly_url"));
+        Assertions.assertEquals(field, server.uploads.get(index).getMetadata("fieldname"));
+        Assertions.assertArrayEquals(content, server.uploads.get(index).getBytes());
+    }
+
+    private static void awaitUploads(Assembly assembly) throws InterruptedException {
+        await(assembly.threadList::isEmpty);
+    }
+
+    private static void await(BooleanSupplier condition) throws InterruptedException {
+        long end = System.currentTimeMillis() + 10000;
+        while (!condition.getAsBoolean()) {
+            Assertions.assertTrue(System.currentTimeMillis() < end, "timed out");
+            Thread.sleep(10);
+        }
+    }
+}
