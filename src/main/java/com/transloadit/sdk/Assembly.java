@@ -418,7 +418,7 @@ public class Assembly extends OptionsBuilder {
      * @throws FileNotFoundException when there's a failure with file retrieval.
      */
     protected TusUpload getTusUploadInstance(File file) throws FileNotFoundException {
-        return new TusUpload(file);
+        return new TusFileUpload(file);
     }
 
     /**

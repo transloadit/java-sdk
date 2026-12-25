@@ -31,6 +31,10 @@ class TusUploadRunnable implements Runnable {
     protected volatile boolean isUploading = false;
     protected volatile boolean isPaused = false;
     protected volatile boolean isFinishedPermanently = false;
+    // The last attempt failed and the next one has not opened a new uploader yet.
+    private volatile boolean isRetryPending = false;
+    // Offset up to which the upload has been counted as progress.
+    private long countedOffset;
     protected final Object lock;
 
 
@@ -47,6 +51,10 @@ class TusUploadRunnable implements Runnable {
         this.assembly = assembly;
         this.uploadChunkSize = uploadChunkSize;
         this.tusExecutor = getTusExecutor();
+        if (!(tusUpload instanceof TusFileUpload)) {
+            // An input stream cannot be read again, so there is only one attempt.
+            this.tusExecutor.setDelays(new int[0]);
+        }
         this.lock = new Object();
 
         this.name = "Upload - " + tusUpload.getMetadata().get("filename");
@@ -58,6 +66,7 @@ class TusUploadRunnable implements Runnable {
     public void run() {
         try {
             this.tusUploader = tusClient.resumeOrCreateUpload(tusUpload);
+            this.countedOffset = tusUploader.getOffset();
             this.uploadHasBeenStarted = true;
             if (uploadChunkSize > 0) {
                 tusUploader.setChunkSize(uploadChunkSize);
@@ -70,9 +79,45 @@ class TusUploadRunnable implements Runnable {
         try {
             tusExecutor.makeAttempts();
         } catch (ProtocolException | IOException e) {
-            assembly.threadThrowsRequestException(this.name, e);
+            assembly.threadThrowsRequestException(this.name, describeFailure(e));
         } finally {
+            isFinishedPermanently = true;
             assembly.removeThreadFromList(this);
+        }
+    }
+
+    /**
+     * Explains why an interrupted upload of an input stream has not been retried.
+     * @param e the reason of the failed upload
+     * @return the exception to be reported
+     */
+    private Exception describeFailure(Exception e) {
+        boolean isRetryable = !(e instanceof ProtocolException) || ((ProtocolException) e).shouldRetry();
+        if (tusUpload instanceof TusFileUpload || !isRetryable) {
+            return e;
+        }
+        return new IOException(name + " was interrupted and not retried, because its input stream cannot be read "
+                + "again. Add a java.io.File to have interrupted uploads continued. Reason: " + e.getMessage(), e);
+    }
+
+    /**
+     * Opens the file again and continues the upload at the offset known by the server.
+     * @throws ProtocolException if the server rejects the request
+     * @throws IOException if the file cannot be opened or the request fails
+     */
+    private void reopenUploader() throws ProtocolException, IOException {
+        ((TusFileUpload) tusUpload).reopen();
+        TusUploader uploader = tusClient.beginOrResumeUploadFromURL(tusUpload, tusUploader.getUploadURL());
+        if (uploadChunkSize > 0) {
+            uploader.setChunkSize(uploadChunkSize);
+        }
+        tusUploader = uploader;
+        isRetryPending = false;
+        // Bytes which did not reach the server are going to be sent and counted again.
+        long correction = uploader.getOffset() - countedOffset;
+        countedOffset = uploader.getOffset();
+        if (correction != 0) {
+            assembly.updateUploadProgress(correction);
         }
     }
 
@@ -85,6 +130,9 @@ class TusUploadRunnable implements Runnable {
         return new TusExecutor() {
             @Override
             protected void makeAttempt() throws ProtocolException, IOException {
+                if (isRetryPending) {
+                    reopenUploader();
+                }
                 int uploadedChunk = 0;
                 try {
                     while (uploadedChunk > -1) {
@@ -100,6 +148,7 @@ class TusUploadRunnable implements Runnable {
                             isUploading = true;
                             uploadedChunk = tusUploader.uploadChunk();
                             if (uploadedChunk > -1) {
+                                countedOffset += uploadedChunk;
                                 assembly.updateUploadProgress(uploadedChunk);
                             }
                         } else {
@@ -122,7 +171,8 @@ class TusUploadRunnable implements Runnable {
                     assembly.threadThrowsLocalOperationException(name, e);
                 } finally {
                     isUploading = false;
-                    isFinishedPermanently = true;
+                    // Only matters if this attempt has failed, as there is no next one otherwise.
+                    isRetryPending = true;
                     tusUploader.finish();
                 }
             }
@@ -148,8 +198,13 @@ class TusUploadRunnable implements Runnable {
      * @throws RequestException - If the upload could not be resumed due to a request error
      */
     public void setUnPaused() throws LocalOperationException, RequestException {
-        if (uploadHasBeenStarted && !isFinishedPermanently) {  // prohibits an attempt of resuming a finished upload.
+        // Prohibits an attempt of resuming a finished upload. A pending retry opens its own uploader.
+        if (uploadHasBeenStarted && !isFinishedPermanently && !isRetryPending) {
             try {
+                if (tusUpload instanceof TusFileUpload) {
+                    // Seeking twice without reading in between would end up at a wrong position.
+                    ((TusFileUpload) tusUpload).reopen();
+                }
                 this.tusUploader = this.tusClient.resumeUpload(tusUpload);
                 if (uploadChunkSize > 0) {
                     tusUploader.setChunkSize(uploadChunkSize);
