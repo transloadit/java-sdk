@@ -8,7 +8,6 @@ import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.AssemblyResponse;
 import io.tus.java.client.ProtocolException;
 import io.tus.java.client.TusClient;
-import io.tus.java.client.TusURLMemoryStore;
 import io.tus.java.client.TusURLStore;
 import io.tus.java.client.TusUpload;
 // CHECKSTYLE:OFF
@@ -84,7 +83,7 @@ public class Assembly extends OptionsBuilder {
         this.files = files;
         this.options = options;
         tusClient = new TusClient();
-        tusURLStore = new TusURLMemoryStore();
+        tusURLStore = new SynchronizedURLStore();
         uploads = new ArrayList<TusUpload>();
         fileStreams = new HashMap<String, InputStream>();
         shouldWaitForCompletion = false;
@@ -383,7 +382,8 @@ public class Assembly extends OptionsBuilder {
     protected void processTusFile(File file, String fieldName, String assemblyUrl) throws IOException {
         TusUpload upload = getTusUploadInstance(file);
         // An upload belongs to one field of one Assembly and must not be continued for another one.
-        upload.setFingerprint(getFingerprint("file", fieldName, upload.getFingerprint(), assemblyUrl));
+        upload.setFingerprint(getFingerprint("file", fieldName, upload.getFingerprint(), file.lastModified(),
+                assemblyUrl));
 
         Map<String, String> metadata = new HashMap<String, String>();
         metadata.put("filename", file.getName());

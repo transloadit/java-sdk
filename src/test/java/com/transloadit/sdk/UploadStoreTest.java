@@ -12,15 +12,18 @@ import org.mockito.Mockito;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -178,15 +181,71 @@ public class UploadStoreTest {
     }
 
     /**
+     * An interrupted upload is not continued, if the file was changed since then.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void changedFileIsUploadedFromStart() throws Exception {
+        Assembly interrupted = newAssembly();
+        interrupted.assemblyListener = listenerAt(50000, interrupted::abortUploads);
+        interrupted.addFile(file, "field");
+        interrupted.save(true);
+        awaitUploads(interrupted);
+
+        new Random(2).nextBytes(content);
+        Files.write(file.toPath(), content);
+        Assertions.assertTrue(file.setLastModified(1000000000000L));
+        Assembly changed = newAssembly();
+        changed.setAssemblyId(interrupted.getClientSideGeneratedAssemblyID());
+        changed.addFile(file, "field");
+        String url = changed.save(true).getSslUrl();
+        awaitUploads(changed);
+
+        Assertions.assertEquals(2, server.uploads.size());
+        assertUpload(1, url, "field");
+    }
+
+    /**
+     * The default store keeps every address, if several threads use it at the same time.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void defaultStoreIsThreadSafe() throws Exception {
+        Field field = Assembly.class.getDeclaredField("tusURLStore");
+        field.setAccessible(true);
+        TusURLStore defaultStore = (TusURLStore) field.get(new Assembly(new Transloadit("KEY", "SECRET")));
+        URL url = new URL(server.getUrl());
+        int count = 100000;
+        ExecutorService threads = Executors.newFixedThreadPool(8);
+        for (int i = 0; i < 8; i++) {
+            int thread = i;
+            threads.execute(() -> {
+                for (int j = thread; j < count; j += 8) {
+                    defaultStore.set("upload" + j, url);
+                }
+            });
+        }
+        threads.shutdown();
+        Assertions.assertTrue(threads.awaitTermination(30, TimeUnit.SECONDS));
+        for (int j = 0; j < count; j++) {
+            Assertions.assertEquals(url, defaultStore.get("upload" + j));
+        }
+    }
+
+    /**
      * Different files and streams have different fingerprints, even if their names contain the separators.
      * @throws Exception if the test fails
      */
     @Test
     public void fingerprintsDoNotCollide() throws Exception {
-        Path nested = Files.createDirectories(Paths.get(directory + "/d-" + directory)).resolve("upload.bin");
+        // On Windows, the drive letter of the directory cannot be part of a nested path.
+        Path nested = Files.createDirectories(directory.resolve("d-")
+                .resolve(directory.getRoot().relativize(directory))).resolve("upload.bin");
+        Files.write(nested, content);
+        Assertions.assertTrue(nested.toFile().setLastModified(1000000000000L) && file.setLastModified(1000000000000L));
         Assembly assembly = newAssembly();
         assembly.addFile(file, "a-" + directory + "/d");
-        assembly.addFile(Files.write(nested, content).toFile(), "a");
+        assembly.addFile(nested.toFile(), "a");
         assembly.addFile(file, "b");
         assembly.addFile(new ByteArrayInputStream(content), "b-" + file);
         assembly.processTusFiles(server.getUrl() + "/assemblies/1", server.getUrl() + "/files");
