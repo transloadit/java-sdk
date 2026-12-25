@@ -20,7 +20,7 @@ Existing users should take note of the [JCenter shutdown](https://jfrog.com/blog
 **Gradle:**
 
 ```groovy
-implementation 'com.transloadit.sdk:transloadit:2.1.0'
+implementation 'com.transloadit.sdk:transloadit:2.2.5'
 ```
 
 **Maven:**
@@ -29,7 +29,7 @@ implementation 'com.transloadit.sdk:transloadit:2.1.0'
 <dependency>
   <groupId>com.transloadit.sdk</groupId>
   <artifactId>transloadit</artifactId>
-  <version>2.1.0</version>
+  <version>2.2.5</version>
 </dependency>
 ```
 
@@ -162,7 +162,7 @@ You may also get an assembly by url with the `getAssemblyByUrl` method.
 
 ### Cancel an Assembly
 
-To cancel an executing assembly, you use the `cancelAssembly` method, passing the Assembly ID as a parameter.
+To cancel an executing assembly, you use the `cancelAssembly` method, passing the full Assembly URL as a parameter.
 
 ```java
 import com.transloadit.sdk.Transloadit;
@@ -175,7 +175,7 @@ public class Main {
         Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
         try {
-            AssemblyResponse response = transloadit.cancelAssembly("ASSEMBLY_ID");
+            AssemblyResponse response = transloadit.cancelAssembly("ASSEMBLY_URL");
 
             System.out.println(response.isCancelled()); // prints true
         } catch (RequestException | LocalOperationException e) {

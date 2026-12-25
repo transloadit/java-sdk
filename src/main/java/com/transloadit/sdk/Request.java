@@ -2,6 +2,7 @@ package com.transloadit.sdk;
 
 import com.transloadit.sdk.exceptions.LocalOperationException;
 import com.transloadit.sdk.exceptions.RequestException;
+import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
@@ -25,12 +26,14 @@ import java.io.UnsupportedEncodingException;
 import java.net.URLConnection;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 
@@ -38,6 +41,11 @@ import java.util.Random;
  * Transloadit tailored Http Request class.
  */
 public class Request {
+    /**
+     * Characters that RFC 3986 allows in a path segment.
+     */
+    private static final String PATH_SEGMENT_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+            + "-._~!$&'()*+,;=:@";
     private Transloadit transloadit;
     private OkHttpClient httpClient = new OkHttpClient();
     private int retryAttemptsRateLimitLeft;
@@ -57,6 +65,26 @@ public class Request {
         this.qualifiedErrorsForRetry = transloadit.getQualifiedErrorsForRetry();
         this.retryDelay = transloadit.getRetryDelay();
         this.version = transloadit.getVersionInfo();
+    }
+
+    /**
+     * Makes this request fail instead of following a redirect to another scheme, host or port.
+     */
+    void refuseRedirectsToOtherHosts() {
+        httpClient = httpClient.newBuilder().addNetworkInterceptor(chain -> {
+            Response response = chain.proceed(chain.request());
+            String location = response.header("Location");
+            if (response.isRedirect() && location != null) {
+                HttpUrl from = chain.request().url();
+                HttpUrl to = from.resolve(location);
+                if (to != null && !(to.scheme().equals(from.scheme()) && to.host().equals(from.host())
+                        && to.port() == from.port())) {
+                    response.close();
+                    throw new IOException("Refused to follow a redirect to another host.");
+                }
+            }
+            return response;
+        }).build();
     }
 
     /**
@@ -223,6 +251,46 @@ public class Request {
      */
     private String getFullUrl(String url) {
         return url.startsWith("https://") || url.startsWith("http://") ? url : transloadit.getHostUrl() + url;
+    }
+
+    /**
+     * Encodes a value, such as an ID, as exactly one segment of a request path.
+     *
+     * @param value the unencoded value
+     * @return the encoded path segment
+     * @throws LocalOperationException if the value is empty or can't be expressed as a path segment.
+     */
+    static String escapePathSegment(@Nullable String value) throws LocalOperationException {
+        // HTTP clients normalize "." and "..", even if the dots are encoded.
+        if (value == null || value.matches("(\\.|%2[eE]){0,2}")) {
+            throw new LocalOperationException("The provided ID must not be empty, \".\" or \"..\" (encoded or not).");
+        }
+        StringBuilder segment = new StringBuilder();
+        for (byte b : value.getBytes(StandardCharsets.UTF_8)) {
+            // The API matches paths without decoding them, so characters that are allowed in a segment stay as is.
+            if (PATH_SEGMENT_CHARACTERS.indexOf((char) (b & 0xff)) >= 0) {
+                segment.append((char) b);
+            } else {
+                segment.append(String.format(Locale.ROOT, "%%%02X", b & 0xff));
+            }
+        }
+        return segment.toString();
+    }
+
+    /**
+     * Encodes a Template ID or name for a request path. The prefix of Builtin Templates keeps its slash, everything
+     * else is encoded as exactly one path segment.
+     *
+     * @param id the unencoded Template ID or name
+     * @return the encoded Template ID or name
+     * @throws LocalOperationException if the value is empty or can't be expressed as a path segment.
+     */
+    static String escapeTemplateId(@Nullable String id) throws LocalOperationException {
+        String builtin = "builtin/";
+        if (id != null && id.startsWith(builtin)) {
+            return builtin + escapePathSegment(id.substring(builtin.length()));
+        }
+        return escapePathSegment(id);
     }
 
     private String addUrlParams(String url, Map<String, ? extends Object> params) throws LocalOperationException {

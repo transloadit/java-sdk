@@ -29,6 +29,8 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * This class serves as a client interface to the Transloadit API.
@@ -38,6 +40,9 @@ public class Transloadit {
      * Default url of the Transloadit API.
      */
     public static final String DEFAULT_HOST_URL = "https://api2.transloadit.com";
+    private static final Pattern ASSEMBLY_URL = Pattern.compile("(https?://.+)(/assemblies/[a-z0-9]{32})");
+    private static final Pattern API_ORIGIN = Pattern.compile("https?://api2(?:[-.]([a-z0-9-]{1,58}))?\\.transloadit\\.com");
+    private static final Pattern HOST_URL = Pattern.compile("((https?://[^/?#@\\\\\\s]+)(?:/[^?#\\\\\\s]*[^/?#\\\\\\s])?)/*");
     String key;
     String secret;
     long duration;
@@ -330,7 +335,7 @@ public class Transloadit {
      */
     public AssemblyResponse getAssembly(String id) throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new AssemblyResponse(request.get("/assemblies/" + id));
+        return new AssemblyResponse(request.get("/assemblies/" + Request.escapePathSegment(id)));
     }
 
     /**
@@ -343,8 +348,10 @@ public class Transloadit {
      */
     public AssemblyResponse getAssemblyByUrl(String url)
             throws RequestException, LocalOperationException {
+        String assemblyUrl = checkAssemblyUrl(url);
         Request request = new Request(this);
-        return new AssemblyResponse(request.get(url));
+        request.refuseRedirectsToOtherHosts();
+        return new AssemblyResponse(request.get(assemblyUrl));
     }
 
     /**
@@ -357,8 +364,38 @@ public class Transloadit {
      */
     public AssemblyResponse cancelAssembly(String url)
             throws RequestException, LocalOperationException {
+        String assemblyUrl = checkAssemblyUrl(url);
         Request request = new Request(this);
-        return new AssemblyResponse(request.delete(url, new HashMap<String, Object>()));
+        request.refuseRedirectsToOtherHosts();
+        return new AssemblyResponse(request.delete(assemblyUrl, new HashMap<String, Object>()));
+    }
+
+    /**
+     * Checks that a value is the full url of an Assembly on the Transloadit API or on the configured host url.
+     *
+     * @param url full url of the Assembly.
+     * @return the url to request, which always uses HTTPS for the Transloadit API.
+     * @throws LocalOperationException if the value is anything else.
+     */
+    String checkAssemblyUrl(@Nullable String url) throws LocalOperationException {
+        Matcher assemblyUrl = ASSEMBLY_URL.matcher(url == null ? "" : url);
+        if (assemblyUrl.matches()) {
+            String endpoint = assemblyUrl.group(1);
+            String path = assemblyUrl.group(2);
+            Matcher apiOrigin = API_ORIGIN.matcher(endpoint);
+            if (apiOrigin.matches()) {
+                // The API also returns api2.<name>.transloadit.com, but its certificate only covers api2-<name>.
+                String name = apiOrigin.group(1) == null ? "" : "-" + apiOrigin.group(1);
+                return "https://api2" + name + ".transloadit.com" + path;
+            }
+            Matcher configuredHost = HOST_URL.matcher(getHostUrl());
+            // A proxy with a base path may or may not add it to the urls in responses.
+            if (configuredHost.matches()
+                    && (endpoint.equals(configuredHost.group(1)) || endpoint.equals(configuredHost.group(2)))) {
+                return endpoint + path;
+            }
+        }
+        throw new LocalOperationException("The provided value is not a valid Assembly URL.");
     }
 
     /**
@@ -406,7 +443,7 @@ public class Transloadit {
      */
     public Response getTemplate(String id) throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new Response(request.get("/templates/" + id));
+        return new Response(request.get("/templates/" + Request.escapeTemplateId(id)));
     }
 
     /**
@@ -422,7 +459,7 @@ public class Transloadit {
     public Response updateTemplate(String id, Map<String, Object> options)
             throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new Response(request.put("/templates/" + id, options));
+        return new Response(request.put("/templates/" + Request.escapeTemplateId(id), options));
     }
 
     /**
@@ -437,7 +474,7 @@ public class Transloadit {
     public Response deleteTemplate(String id)
             throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new Response(request.delete("/templates/" + id, new HashMap<String, Object>()));
+        return new Response(request.delete("/templates/" + Request.escapeTemplateId(id), new HashMap<String, Object>()));
     }
 
     /**
@@ -481,7 +518,8 @@ public class Transloadit {
     public Response getBill(int month, int year)
             throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new Response(request.get("/bill/" + year + String.format(Locale.ROOT, "-%02d", month)));
+        return new Response(request.get("/bill/"
+                + Request.escapePathSegment(year + String.format(Locale.ROOT, "-%02d", month))));
     }
 
     /**
