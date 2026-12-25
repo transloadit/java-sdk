@@ -1,7 +1,9 @@
 package com.transloadit.sdk;
 
+import io.tus.java.client.ProtocolException;
 import io.tus.java.client.TusURLStore;
 import io.tus.java.client.TusUpload;
+import io.tus.java.client.TusUploader;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
+import org.mockito.stubbing.Answer;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -39,12 +42,14 @@ public class UploadRetryTest {
     Path directory;
 
     private final byte[] content = new byte[SIZE];
+    private final List<Exception> errors = new CopyOnWriteArrayList<Exception>();
     private final AtomicReference<Exception> error = new AtomicReference<Exception>();
     private final AtomicLong progress = new AtomicLong();
     private final AtomicBoolean pauseRequested = new AtomicBoolean();
     private final AtomicBoolean paused = new AtomicBoolean();
     private LocalTusServer server;
     private Assembly assembly;
+    private AssemblyListener listener;
     private final List<TusUpload> openedUploads = new CopyOnWriteArrayList<TusUpload>();
     private boolean pauseDuringUpload;
     private boolean resumeAtOnce;
@@ -69,8 +74,9 @@ public class UploadRetryTest {
         };
         assembly.setUploadChunkSize(1000);
 
-        AssemblyListener listener = Mockito.mock(AssemblyListener.class);
+        listener = Mockito.mock(AssemblyListener.class);
         Mockito.doAnswer(invocation -> {
+            errors.add(invocation.getArgument(0));
             error.compareAndSet(null, invocation.getArgument(0));
             return null;
         }).when(listener).onError(Mockito.any());
@@ -290,6 +296,7 @@ public class UploadRetryTest {
         assembly.resumeUploads();
         assertUploadCompletes();
         Assertions.assertTrue(server.offsetFailures.isEmpty());
+        Mockito.verify(listener).onFileUploadResumed(Mockito.any());
     }
 
     /**
@@ -307,6 +314,7 @@ public class UploadRetryTest {
         assembly.resumeUploads();
         await(assembly.threadList::isEmpty);
         Assertions.assertTrue(error.get().getMessage().contains("403"), error.get().toString());
+        Mockito.verify(listener, Mockito.never()).onFileUploadResumed(Mockito.any());
         assertFilesClosed();
     }
 
@@ -335,6 +343,118 @@ public class UploadRetryTest {
         Assertions.assertEquals(sent, server.uploads.get(0).getBytes().length);
         await(assembly.threadList::isEmpty);
         assertFilesClosed();
+    }
+
+    /**
+     * A changed file is also noticed, if nothing was sent before the pause.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void changedFileIsNoticedBeforeFirstChunk() throws Exception {
+        storeUpload();
+        pauseDuringUpload = true;
+        File file = createFile();
+        assembly.addFile(file, "field");
+        assembly.save(true);
+        await(paused::get);
+
+        Assertions.assertTrue(file.setLastModified(1000000000000L));
+        assembly.resumeUploads();
+        await(assembly.threadList::isEmpty);
+        Assertions.assertNotNull(error.get());
+        Assertions.assertTrue(error.get().getMessage().contains("file was changed"), error.get().toString());
+        Assertions.assertEquals(0, server.patchRequests.get());
+    }
+
+    /**
+     * Nothing is sent any more after an abort by a callback or while a new uploader is opened.
+     * @param moment when the uploads are aborted
+     * @throws Exception if the test fails
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"paused", "opening", "resumed"})
+    public void nothingIsSentAfterAbort(String moment) throws Exception {
+        Answer<Object> abort = invocation -> {
+            assembly.abortUploads();
+            return null;
+        };
+        pauseDuringUpload = true;
+        assembly.tusClient = Mockito.spy(assembly.tusClient);
+        if (moment.equals("paused")) {
+            Mockito.doAnswer(invocation -> {
+                assembly.resumeUploads();
+                paused.set(true);
+                return abort.answer(invocation);
+            }).when(listener).onFileUploadPaused(Mockito.any());
+        } else if (moment.equals("opening")) {
+            Mockito.doAnswer(invocation -> {
+                abort.answer(invocation);
+                return invocation.callRealMethod();
+            }).when(assembly.tusClient).beginOrResumeUploadFromURL(Mockito.any(), Mockito.any());
+        } else {
+            Mockito.doAnswer(abort).when(listener).onFileUploadResumed(Mockito.any());
+        }
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+        await(paused::get);
+        int sent = server.uploads.get(0).getBytes().length;
+
+        assembly.resumeUploads();
+        await(assembly.threadList::isEmpty);
+        Assertions.assertEquals(1, server.patchRequests.get());
+        Assertions.assertEquals(sent, server.uploads.get(0).getBytes().length);
+        Mockito.verify(assembly.tusClient, Mockito.times(moment.equals("paused") ? 0 : 1))
+                .beginOrResumeUploadFromURL(Mockito.any(), Mockito.any());
+        Mockito.verify(listener, Mockito.times(moment.equals("resumed") ? 1 : 0)).onFileUploadResumed(Mockito.any());
+    }
+
+    /**
+     * An error during cleanup does not prevent the retry of the first error.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void cleanupErrorDoesNotPreventRetry() throws Exception {
+        failCleanup(true);
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        assertUploadCompletes();
+    }
+
+    /**
+     * The listener gets the first error and not the one of the cleanup.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void cleanupErrorDoesNotReplaceFirstError() throws Exception {
+        failCleanup(true);
+        assembly.addFile(new ByteArrayInputStream(content), "field");
+        assembly.save(true);
+
+        await(assembly.threadList::isEmpty);
+        Assertions.assertTrue(error.get().getMessage().contains("first error"), error.get().toString());
+    }
+
+    /**
+     * The listener gets no error of the cleanup after an abort.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void cleanupErrorIsNotReportedAfterAbort() throws Exception {
+        failCleanup(false);
+        Mockito.doAnswer(invocation -> {
+            if (pauseRequested.compareAndSet(false, true)) {
+                assembly.abortUploads();
+            }
+            return null;
+        }).when(listener).onFileUploadProgress(Mockito.anyLong(), Mockito.anyLong());
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        await(() -> pauseRequested.get() && assembly.threadList.isEmpty());
+        Assertions.assertEquals(2, errors.size(), errors.toString());
+        Assertions.assertEquals("Uploads aborted", errors.get(0).getMessage());
+        Assertions.assertTrue(errors.get(1) instanceof InterruptedException, errors.toString());
     }
 
     /**
@@ -379,9 +499,7 @@ public class UploadRetryTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     public void storedBytesAreCounted(boolean isStream) throws Exception {
-        LocalTusServer.Upload stored = new LocalTusServer.Upload("");
-        stored.write(content, 2 * PAUSE_AFTER);
-        setStoredAddress(new URL(server.getUrl() + "/files/" + server.add(stored)));
+        storeUpload();
         // The first progress is the offset of the server, so the upload is paused before it sends anything.
         pauseDuringUpload = true;
         if (isStream) {
@@ -434,6 +552,31 @@ public class UploadRetryTest {
         for (LocalTusServer.Upload upload : server.uploads) {
             Assertions.assertArrayEquals(content, upload.getBytes());
         }
+    }
+
+    /**
+     * Lets the first uploader fail with an error, which cannot be retried, when it is finished.
+     * @param failChunk whether sending the first chunk fails before that
+     */
+    private void failCleanup(boolean failChunk) throws Exception {
+        assembly.tusClient = Mockito.spy(assembly.tusClient);
+        Mockito.doAnswer(invocation -> {
+            TusUploader uploader = Mockito.spy((TusUploader) invocation.callRealMethod());
+            if (failChunk) {
+                Mockito.doThrow(new IOException("first error")).when(uploader).uploadChunk();
+            }
+            Mockito.doThrow(new ProtocolException("cleanup error")).when(uploader).finish();
+            return uploader;
+        }).when(assembly.tusClient).resumeOrCreateUpload(Mockito.any());
+    }
+
+    /**
+     * Adds an upload to the server, which is continued by the next upload of the Assembly.
+     */
+    private void storeUpload() throws IOException {
+        LocalTusServer.Upload stored = new LocalTusServer.Upload("");
+        stored.write(content, 2 * PAUSE_AFTER);
+        setStoredAddress(new URL(server.getUrl() + "/files/" + server.add(stored)));
     }
 
     private void setStoredAddress(URL address) {

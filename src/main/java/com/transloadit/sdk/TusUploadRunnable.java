@@ -29,6 +29,8 @@ class TusUploadRunnable implements Runnable {
     volatile boolean mustReopen = false;
     // Without anything sent, the uploader is still at the offset it was opened with.
     private boolean hasSentChunk = false;
+    // The listener was told about a pause, but not yet that the upload goes on.
+    private boolean mustReportResume = false;
     // Offset up to which the upload has been counted as progress.
     private long countedOffset = 0;
     protected final Object lock;
@@ -72,11 +74,15 @@ class TusUploadRunnable implements Runnable {
      */
     void closeFile() {
         if (tusUpload instanceof TusFileUpload) {
-            try {
-                tusUpload.getInputStream().close();
-            } catch (IOException e) {
-                // The file has only been read, so nothing is lost.
-            }
+            closeInput();
+        }
+    }
+
+    private void closeInput() {
+        try {
+            tusUpload.getInputStream().close();
+        } catch (IOException e) {
+            // The input has only been read, so nothing is lost.
         }
     }
 
@@ -130,19 +136,24 @@ class TusUploadRunnable implements Runnable {
      * @throws IOException if the file cannot be read or a request fails
      */
     private void uploadChunks() throws ProtocolException, IOException {
+        int uploadedChunk = 0;
         try {
-            int uploadedChunk = 0;
             while (uploadedChunk > -1) {
-                if (Thread.currentThread().isInterrupted()) {
-                    throw new InterruptedException("INTERRUPTED");
-                }
+                throwIfAborted();
                 waitWhilePaused();
+                throwIfAborted();
                 if (mustReopen) {
                     if (tusUpload instanceof TusFileUpload && !((TusFileUpload) tusUpload).reopen()) {
                         tusExecutor.setDelays(new int[0]);
                         throw new IOException(name + " cannot be continued, because its file was changed meanwhile");
                     }
                     useUploader(tusClient.beginOrResumeUploadFromURL(tusUpload, tusUploader.getUploadURL()));
+                    throwIfAborted();
+                }
+                if (mustReportResume) {
+                    mustReportResume = false;
+                    assembly.getRunnableAssemblyListener().onFileUploadResumed(name);
+                    throwIfAborted();
                 }
                 hasSentChunk = true;
                 uploadedChunk = tusUploader.uploadChunk();
@@ -151,13 +162,24 @@ class TusUploadRunnable implements Runnable {
                     assembly.updateUploadProgress(uploadedChunk);
                 }
             }
+            tusUploader.finish();
         } catch (InterruptedException e) {
             assembly.threadThrowsLocalOperationException(name, e);
-            tusUpload.getInputStream().close();
+            closeInput();
         } finally {
-            if (!mustReopen) {
-                tusUploader.finish();
+            if (uploadedChunk > -1 && !mustReopen) {
+                try {
+                    tusUploader.finish();
+                } catch (ProtocolException | IOException e) {
+                    // The upload has failed or was aborted before, and only that is reported.
+                }
             }
+        }
+    }
+
+    private static void throwIfAborted() throws InterruptedException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("INTERRUPTED");
         }
     }
 
@@ -173,10 +195,12 @@ class TusUploadRunnable implements Runnable {
                 return;
             }
         }
-        if (hasSentChunk && !mustReopen) {
+        // A file is always opened again, which also checks that it is unchanged.
+        if ((hasSentChunk || tusUpload instanceof TusFileUpload) && !mustReopen) {
             tusUploader.finish(false);
             mustReopen = true;
         }
+        mustReportResume = true;
         // The listener is called without the lock, as it may wait for a thread which pauses or resumes.
         assembly.getRunnableAssemblyListener().onFileUploadPaused(name);
         synchronized (lock) {
@@ -184,7 +208,6 @@ class TusUploadRunnable implements Runnable {
                 lock.wait();
             }
         }
-        assembly.getRunnableAssemblyListener().onFileUploadResumed(name);
     }
 
     /**
