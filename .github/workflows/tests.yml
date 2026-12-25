@@ -32,7 +32,7 @@ jobs:
         uses: actions/setup-java@v5
         with:
           java-version: ${{ matrix.java }}
-          distribution: 'adopt'
+          distribution: 'zulu'
 
       # This allows us to test Smart CDN Signatures against the Node SDK reference
       # implementation for parity.
