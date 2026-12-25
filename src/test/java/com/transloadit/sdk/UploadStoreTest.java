@@ -1,6 +1,7 @@
 package com.transloadit.sdk;
 
 import io.tus.java.client.TusURLStore;
+import io.tus.java.client.TusUpload;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,15 +9,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -113,7 +119,6 @@ public class UploadStoreTest {
     @Test
     public void sameFileInTwoFields() throws Exception {
         Assembly assembly = newAssembly();
-        assembly.setMaxParallelUploads(1);
         assembly.addFile(file, "a");
         assembly.addFile(file, "b");
         String url = assembly.save(true).getSslUrl();
@@ -155,7 +160,13 @@ public class UploadStoreTest {
         int offset = server.uploads.get(0).getBytes().length;
         Assertions.assertTrue(offset > 0 && offset < SIZE, "offset " + offset);
 
+        AtomicLong progress = new AtomicLong();
         Assembly continued = newAssembly();
+        continued.assemblyListener = Mockito.mock(AssemblyListener.class);
+        Mockito.doAnswer(invocation -> {
+            progress.set(invocation.getArgument(0));
+            return null;
+        }).when(continued.assemblyListener).onFileUploadProgress(Mockito.anyLong(), Mockito.anyLong());
         continued.setAssemblyId(interrupted.getClientSideGeneratedAssemblyID());
         continued.addFile(file, "field");
         continued.save(true);
@@ -163,6 +174,29 @@ public class UploadStoreTest {
 
         Assertions.assertEquals(1, server.uploads.size());
         assertUpload(0, url, "field");
+        Assertions.assertEquals(SIZE, progress.get());
+    }
+
+    /**
+     * Different files and streams have different fingerprints, even if their names contain the separators.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void fingerprintsDoNotCollide() throws Exception {
+        Path nested = Files.createDirectories(Paths.get(directory + "/d-" + directory)).resolve("upload.bin");
+        Assembly assembly = newAssembly();
+        assembly.addFile(file, "a-" + directory + "/d");
+        assembly.addFile(Files.write(nested, content).toFile(), "a");
+        assembly.addFile(file, "b");
+        assembly.addFile(new ByteArrayInputStream(content), "b-" + file);
+        assembly.processTusFiles(server.getUrl() + "/assemblies/1", server.getUrl() + "/files");
+
+        Set<String> fingerprints = new HashSet<String>();
+        for (TusUpload upload : assembly.uploads) {
+            Assertions.assertTrue(fingerprints.add(upload.getFingerprint()), upload.getFingerprint());
+            upload.getInputStream().close();
+        }
+        Assertions.assertEquals(4, fingerprints.size());
     }
 
     /**

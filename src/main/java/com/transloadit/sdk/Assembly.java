@@ -383,7 +383,7 @@ public class Assembly extends OptionsBuilder {
     protected void processTusFile(File file, String fieldName, String assemblyUrl) throws IOException {
         TusUpload upload = getTusUploadInstance(file);
         // An upload belongs to one field of one Assembly and must not be continued for another one.
-        upload.setFingerprint(String.format("%s-%s-%s", fieldName, upload.getFingerprint(), assemblyUrl));
+        upload.setFingerprint(getFingerprint("file", fieldName, upload.getFingerprint(), assemblyUrl));
 
         Map<String, String> metadata = new HashMap<String, String>();
         metadata.put("filename", file.getName());
@@ -408,7 +408,7 @@ public class Assembly extends OptionsBuilder {
             throws IOException {
         TusUpload tusUpload = new TusUpload();
         tusUpload.setInputStream(inputStream);
-        tusUpload.setFingerprint(String.format("%s-%d-%s", fieldName, inputStream.available(), assemblyUrl));
+        tusUpload.setFingerprint(getFingerprint("stream", fieldName, inputStream.available(), assemblyUrl));
         tusUpload.setSize(inputStream.available());
 
         return tusUpload;
@@ -423,6 +423,16 @@ public class Assembly extends OptionsBuilder {
      */
     protected TusUpload getTusUploadInstance(File file) throws FileNotFoundException {
         return new TusFileUpload(file);
+    }
+
+    /**
+     * Joins the parts of a fingerprint as JSON, so that different parts never lead to the same fingerprint.
+     *
+     * @param parts the type of the upload and everything that identifies it
+     * @return the fingerprint
+     */
+    private static String getFingerprint(Object... parts) {
+        return new JSONArray(parts).toString();
     }
 
     /**
