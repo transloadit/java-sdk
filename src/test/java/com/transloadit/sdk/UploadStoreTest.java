@@ -1,5 +1,6 @@
 package com.transloadit.sdk;
 
+import com.transloadit.sdk.exceptions.LocalOperationException;
 import io.tus.java.client.TusURLStore;
 import io.tus.java.client.TusUpload;
 import io.tus.java.client.TusUploader;
@@ -262,6 +263,48 @@ public class UploadStoreTest {
     }
 
     /**
+     * The rest of a stream is not uploaded as if it was the whole one, if the Assembly is saved again.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void readStreamIsNotSavedAgain() throws Exception {
+        Assembly assembly = newAssembly();
+        assembly.assemblyListener = listenerAt(50000, assembly::abortUploads);
+        ByteArrayInputStream stream = new ByteArrayInputStream(content);
+        assembly.addFile(stream, "field");
+        String url = assembly.save(true).getSslUrl();
+        awaitUploads(assembly);
+
+        LocalOperationException error = Assertions.assertThrows(LocalOperationException.class,
+                () -> assembly.save(true));
+        Assertions.assertTrue(error.getMessage().contains("field"), error.getMessage());
+        Assertions.assertEquals(1, server.uploads.size());
+
+        // The same stream can be added again after it was reset.
+        stream.reset();
+        assembly.addFile(stream, "field");
+        assembly.save(true);
+        awaitUploads(assembly);
+        assertUpload(1, url, "field");
+    }
+
+    /**
+     * The address of a stream is not kept after an abort, because nothing can use it.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void addressOfAbortedStreamIsRemoved() throws Exception {
+        Assembly assembly = newAssembly();
+        assembly.assemblyListener = listenerAt(50000, assembly::abortUploads);
+        assembly.addFile(new ByteArrayInputStream(content), "field");
+        assembly.save(true);
+        awaitUploads(assembly);
+
+        Assertions.assertEquals(1, server.uploads.size());
+        Assertions.assertTrue(addresses.isEmpty(), addresses.toString());
+    }
+
+    /**
      * An aborted upload, which ends only after the Assembly was saved again, does not count for the new uploads.
      * @throws Exception if the test fails
      */
@@ -289,7 +332,7 @@ public class UploadStoreTest {
         }).when(assembly.tusClient).resumeOrCreateUpload(Mockito.any());
         assembly.addFile(file, "field");
         assembly.save(true);
-        finishing.await();
+        Assertions.assertTrue(finishing.await(10, TimeUnit.SECONDS));
         TusUploadRunnable late = assembly.threadList.get(0);
         assembly.abortUploads();
         assembly.save(true);
@@ -301,9 +344,10 @@ public class UploadStoreTest {
     }
 
     private static void awaitUninterruptibly(CountDownLatch latch) {
-        while (true) {
+        long end = System.currentTimeMillis() + 10000;
+        while (System.currentTimeMillis() < end) {
             try {
-                latch.await();
+                latch.await(10, TimeUnit.SECONDS);
                 return;
             } catch (InterruptedException e) {
                 // The upload thread was aborted, but is still busy.

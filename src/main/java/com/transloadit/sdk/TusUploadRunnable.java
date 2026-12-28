@@ -8,6 +8,7 @@ import io.tus.java.client.TusUpload;
 import io.tus.java.client.TusUploader;
 
 import java.io.IOException;
+import java.io.InputStream;
 
 
 /**
@@ -37,6 +38,8 @@ class TusUploadRunnable implements Runnable {
     private boolean isComplete = false;
     // Notices reads from an input which cannot be read again. It is null for files.
     private RequestInputStream requestInput;
+    // The same input without that wrapper.
+    private InputStream originalInput;
     // Offset up to which the upload has been counted as progress.
     private long countedOffset = 0;
     protected final Object lock;
@@ -66,7 +69,8 @@ class TusUploadRunnable implements Runnable {
     public void run() {
         try {
             if (!canRewind()) {
-                requestInput = new RequestInputStream(tusUpload.getInputStream());
+                originalInput = tusUpload.getInputStream();
+                requestInput = new RequestInputStream(originalInput);
                 tusUpload.setInputStream(requestInput);
             }
             TusUploader uploader;
@@ -81,6 +85,7 @@ class TusUploadRunnable implements Runnable {
             } finally {
                 // No attempt follows, so the input is not needed any more.
                 closeInput();
+                assembly.removeStreamAddress(tusUpload);
             }
         } catch (ProtocolException | IOException e) {
             if (!isAborted) {
@@ -115,10 +120,13 @@ class TusUploadRunnable implements Runnable {
     }
 
     /**
-     * Tells this upload that all uploads were aborted, so that it does not report anything any more.
+     * Tells this upload that all uploads were aborted, so that it ends and does not report anything any more.
      */
     void setAborted() {
-        isAborted = true;
+        synchronized (lock) {
+            isAborted = true;
+            lock.notifyAll();
+        }
     }
 
     private void countProgress(long bytes) {
@@ -216,6 +224,13 @@ class TusUploadRunnable implements Runnable {
                         reopen();
                         throwIfAborted();
                     }
+                    // The declared size of a stream is only an estimate.
+                    if (isComplete && requestInput != null && requestInput.read() != -1) {
+                        tusExecutor.setDelays(new int[0]);
+                        mustReopen = true;
+                        throw new IOException(name + " is incomplete, because its input has more than "
+                                + tusUpload.getSize() + " bytes");
+                    }
                     if (mustReportResume) {
                         mustReportResume = false;
                         assembly.getRunnableAssemblyListener().onFileUploadResumed(name);
@@ -227,6 +242,9 @@ class TusUploadRunnable implements Runnable {
                     }
                     // The upload may have been paused again meanwhile.
                     continue;
+                }
+                if (originalInput != null) {
+                    assembly.markAsRead(originalInput);
                 }
                 hasSentChunk = true;
                 uploadedChunk = tusUploader.uploadChunk();
@@ -258,8 +276,9 @@ class TusUploadRunnable implements Runnable {
         }
     }
 
-    private static void throwIfAborted() throws InterruptedException {
-        if (Thread.currentThread().isInterrupted()) {
+    private void throwIfAborted() throws InterruptedException {
+        // A callback may have cleared the interrupt flag.
+        if (isAborted || Thread.currentThread().isInterrupted()) {
             throw new InterruptedException("INTERRUPTED");
         }
     }
@@ -289,7 +308,7 @@ class TusUploadRunnable implements Runnable {
             assembly.getRunnableAssemblyListener().onFileUploadPaused(name);
         }
         synchronized (lock) {
-            while (isPaused) {
+            while (isPaused && !isAborted) {
                 lock.wait();
             }
         }

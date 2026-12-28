@@ -31,6 +31,8 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -65,6 +67,7 @@ public class UploadRetryTest {
     private boolean returnPlainUpload;
     private boolean invertContent;
     private int declaredSize;
+    private CyclicBarrier failures;
     private int pauseAfter = PAUSE_AFTER;
     private final AtomicReference<Thread> uploadThread = new AtomicReference<Thread>();
 
@@ -88,6 +91,18 @@ public class UploadRetryTest {
                 }
                 openedUploads.add(upload);
                 return upload;
+            }
+
+            @Override
+            protected void threadThrowsRequestException(String s, Exception e) {
+                if (failures != null) {
+                    try {
+                        failures.await(10, TimeUnit.SECONDS);
+                    } catch (Exception failure) {
+                        errors.add(failure);
+                    }
+                }
+                super.threadThrowsRequestException(s, e);
             }
         };
         assembly.setUploadChunkSize(1000);
@@ -480,14 +495,14 @@ public class UploadRetryTest {
             // The first call finishes the request for the pause and fails, the second one cleans up after that.
             if (finishCalls.incrementAndGet() == 2) {
                 cleaning.countDown();
-                locked.await();
+                locked.await(10, TimeUnit.SECONDS);
             }
             return invocation.callRealMethod();
         }).when(uploader).finish(Mockito.anyBoolean()));
         assembly.addFile(createFile(), "field");
         assembly.save(true);
 
-        cleaning.await();
+        Assertions.assertTrue(cleaning.await(10, TimeUnit.SECONDS));
         TusUploadRunnable upload = assembly.threadList.get(0);
         // The next attempt cannot notice the pause as long as the lock is held.
         synchronized (upload.lock) {
@@ -714,6 +729,91 @@ public class UploadRetryTest {
     }
 
     /**
+     * An abort also ends uploads if a callback clears the interrupt flag of the upload thread.
+     * @param whilePaused whether the upload is aborted by the callback for a pause
+     * @throws Exception if the test fails
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void abortDoesNotNeedInterrupt(boolean whilePaused) throws Exception {
+        Answer<Object> abort = invocation -> {
+            assembly.abortUploads();
+            Thread.interrupted();
+            return null;
+        };
+        if (whilePaused) {
+            pauseDuringUpload = true;
+            Mockito.doAnswer(abort).when(listener).onFileUploadPaused(Mockito.any());
+        } else {
+            Mockito.doAnswer(abort).when(listener).onFileUploadProgress(Mockito.anyLong(), Mockito.anyLong());
+        }
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        await(assembly.threadList::isEmpty);
+        Assertions.assertTrue(server.uploads.get(0).getBytes().length < SIZE);
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+    }
+
+    /**
+     * A paused upload ends as soon as it is told about an abort.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void abortWakesPausedUpload() throws Exception {
+        pauseDuringUpload = true;
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+        await(() -> paused.get() && uploadThread.get().getState() == Thread.State.WAITING);
+
+        assembly.threadList.get(0).setAborted();
+        await(assembly.threadList::isEmpty);
+        Assertions.assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    /**
+     * The listener gets one error, if two uploads fail at the same moment.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void simultaneousFailuresAreReportedOnce() throws Exception {
+        failures = new CyclicBarrier(2);
+        storeUpload();
+        server.offsetFailures.add(403);
+        server.offsetFailures.add(403);
+        assembly.addFile(createFile(), "a");
+        assembly.addFile(createFile(), "b");
+        assembly.save(true);
+
+        await(assembly.threadList::isEmpty);
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+        Assertions.assertTrue(error.get().getMessage().contains("403"), error.get().toString());
+    }
+
+    /**
+     * A stream which has more bytes than declared is not complete, if it is paused at its declared size.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void pausedStreamWithMoreBytesIsReported() throws Exception {
+        pauseDuringUpload = true;
+        assembly.addFile(new ByteArrayInputStream(content) {
+            @Override
+            public synchronized int available() {
+                return PAUSE_AFTER;
+            }
+        }, "field");
+        assembly.save(true);
+        await(paused::get);
+        assembly.resumeUploads();
+
+        await(assembly.threadList::isEmpty);
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+        Assertions.assertTrue(error.get().getMessage().contains("is incomplete"), error.get().toString());
+        Mockito.verify(listener, Mockito.never()).onFileUploadResumed(Mockito.any());
+    }
+
+    /**
      * A chunk which is sent during an abort is not reported as progress any more.
      * @throws Exception if the test fails
      */
@@ -763,7 +863,8 @@ public class UploadRetryTest {
         await(assembly.threadList::isEmpty);
         Assertions.assertEquals(1, errors.size(), errors.toString());
         Assertions.assertTrue(error.get().getMessage().contains("is incomplete"), error.get().toString());
-        Assertions.assertEquals(0, removed.get());
+        // The address of a stream cannot be used again.
+        Assertions.assertEquals(isStream ? 1 : 0, removed.get());
         Assertions.assertEquals(1, server.patchRequests.get());
     }
 
