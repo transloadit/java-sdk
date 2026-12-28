@@ -2,6 +2,7 @@ package com.transloadit.sdk;
 
 import io.tus.java.client.TusURLStore;
 import io.tus.java.client.TusUpload;
+import io.tus.java.client.TusUploader;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -235,6 +237,78 @@ public class UploadStoreTest {
 
         Assertions.assertEquals(2, server.uploads.size());
         assertUpload(1, url, "field");
+    }
+
+    /**
+     * A stream which replaces an interrupted one of the same size does not continue its upload.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void replacedStreamIsUploadedFromStart() throws Exception {
+        Assembly assembly = newAssembly();
+        assembly.assemblyListener = listenerAt(50000, assembly::abortUploads);
+        assembly.addFile(new ByteArrayInputStream(content.clone()), "field");
+        String url = assembly.save(true).getSslUrl();
+        awaitUploads(assembly);
+
+        new Random(2).nextBytes(content);
+        assembly.assemblyListener = null;
+        assembly.addFile(new ByteArrayInputStream(content), "field");
+        Assertions.assertEquals(url, assembly.save(true).getSslUrl());
+        awaitUploads(assembly);
+
+        Assertions.assertEquals(2, server.uploads.size());
+        assertUpload(1, url, "field");
+    }
+
+    /**
+     * An aborted upload, which ends only after the Assembly was saved again, does not count for the new uploads.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void lateUploadDoesNotCountForNextSave() throws Exception {
+        CountDownLatch finishing = new CountDownLatch(1);
+        CountDownLatch savedAgain = new CountDownLatch(1);
+        AtomicBoolean isFirst = new AtomicBoolean(true);
+        Assembly assembly = newAssembly();
+        assembly.assemblyListener = Mockito.mock(AssemblyListener.class);
+        assembly.tusClient = Mockito.spy(assembly.tusClient);
+        Mockito.doAnswer(invocation -> {
+            if (!isFirst.compareAndSet(true, false)) {
+                // The second upload of the file fails, so its address is still needed.
+                throw new IOException("failed");
+            }
+            TusUploader uploader = Mockito.spy((TusUploader) invocation.callRealMethod());
+            Mockito.doAnswer(finish -> {
+                finish.callRealMethod();
+                finishing.countDown();
+                awaitUninterruptibly(savedAgain);
+                return null;
+            }).when(uploader).finish();
+            return uploader;
+        }).when(assembly.tusClient).resumeOrCreateUpload(Mockito.any());
+        assembly.addFile(file, "field");
+        assembly.save(true);
+        finishing.await();
+        TusUploadRunnable late = assembly.threadList.get(0);
+        assembly.abortUploads();
+        assembly.save(true);
+        await(() -> assembly.threadList.size() == 1);
+        savedAgain.countDown();
+        await(() -> !assembly.threadList.contains(late));
+
+        Assertions.assertEquals(1, addresses.size());
+    }
+
+    private static void awaitUninterruptibly(CountDownLatch latch) {
+        while (true) {
+            try {
+                latch.await();
+                return;
+            } catch (InterruptedException e) {
+                // The upload thread was aborted, but is still busy.
+            }
+        }
     }
 
     /**

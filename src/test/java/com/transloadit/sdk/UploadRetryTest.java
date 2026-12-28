@@ -17,6 +17,7 @@ import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
 
 import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FilterInputStream;
@@ -63,6 +64,7 @@ public class UploadRetryTest {
     private boolean resumeInPauseCallback;
     private boolean returnPlainUpload;
     private boolean invertContent;
+    private int declaredSize;
     private int pauseAfter = PAUSE_AFTER;
     private final AtomicReference<Thread> uploadThread = new AtomicReference<Thread>();
 
@@ -80,6 +82,9 @@ public class UploadRetryTest {
                 TusUpload upload = returnPlainUpload ? new TusUpload(file) : super.getTusUploadInstance(file);
                 if (invertContent) {
                     upload.setInputStream(new InvertedInputStream(upload.getInputStream()));
+                }
+                if (declaredSize > 0) {
+                    upload.setSize(declaredSize);
                 }
                 openedUploads.add(upload);
                 return upload;
@@ -703,9 +708,158 @@ public class UploadRetryTest {
         assembly.save(true);
 
         await(() -> pauseRequested.get() && assembly.threadList.isEmpty());
-        Assertions.assertEquals(2, errors.size(), errors.toString());
+        // The interrupted upload does not report the abort again.
+        Assertions.assertEquals(1, errors.size(), errors.toString());
         Assertions.assertEquals("Uploads aborted", errors.get(0).getMessage());
-        Assertions.assertTrue(errors.get(1) instanceof InterruptedException, errors.toString());
+    }
+
+    /**
+     * A chunk which is sent during an abort is not reported as progress any more.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void noProgressIsReportedAfterAbort() throws Exception {
+        spyFirstUploader(uploader -> Mockito.doAnswer(invocation -> {
+            Object sent = invocation.callRealMethod();
+            assembly.abortUploads();
+            return sent;
+        }).when(uploader).uploadChunk());
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        await(assembly.threadList::isEmpty);
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+        Mockito.verify(listener, Mockito.never()).onFileUploadProgress(Mockito.anyLong(), Mockito.anyLong());
+    }
+
+    /**
+     * An upload which ends before its declared size is an error, and its address is kept.
+     * @param isStream whether an input stream is uploaded
+     * @throws Exception if the test fails
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void tooShortInputIsReported(boolean isStream) throws Exception {
+        declaredSize = SIZE + 1;
+        AtomicInteger removed = new AtomicInteger();
+        assembly.setTusURLStore(new SynchronizedURLStore() {
+            @Override
+            public synchronized void remove(String fingerprint) {
+                removed.incrementAndGet();
+            }
+        });
+        if (isStream) {
+            assembly.addFile(new ByteArrayInputStream(content) {
+                @Override
+                public synchronized int available() {
+                    return declaredSize;
+                }
+            }, "field");
+        } else {
+            assembly.addFile(createFile(), "field");
+        }
+        assembly.save(true);
+
+        await(assembly.threadList::isEmpty);
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+        Assertions.assertTrue(error.get().getMessage().contains("is incomplete"), error.get().toString());
+        Assertions.assertEquals(0, removed.get());
+        Assertions.assertEquals(1, server.patchRequests.get());
+    }
+
+    /**
+     * An upload continues at the exact offset, although its input skips fewer bytes than requested.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void shortSkipsAreRepeated() throws Exception {
+        storeUpload();
+        invertContent = true;
+        File file = createFile();
+        for (int i = 2 * PAUSE_AFTER; i < SIZE; i++) {
+            content[i] = (byte) ~content[i];
+        }
+        assembly.addFile(file, "field");
+        assembly.save(true);
+
+        assertUploadCompletes();
+    }
+
+    /**
+     * An upload fails, if its input ends before the offset of the server.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void skippingBeyondEndFails() throws Exception {
+        RequestInputStream input = new RequestInputStream(new ByteArrayInputStream(new byte[10]));
+        Assertions.assertEquals(10, input.skip(10));
+        Assertions.assertEquals(0, input.skip(-1));
+        Assertions.assertThrows(EOFException.class, () -> input.skip(1));
+    }
+
+    /**
+     * Nothing is sent, if the server already has the whole file at the start or after a broken connection.
+     * @param drop whether the connection breaks after the last byte
+     * @throws Exception if the test fails
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void completeUploadIsNotSentAgain(boolean drop) throws Exception {
+        if (drop) {
+            server.dropConnectionOnceAfter(SIZE);
+        } else {
+            LocalTusServer.Upload stored = new LocalTusServer.Upload("");
+            stored.write(content, SIZE);
+            setStoredAddress(new URL(server.getUrl() + "/files/" + server.add(stored)));
+        }
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        assertUploadCompletes();
+        Assertions.assertEquals(drop ? 1 : 0, server.patchRequests.get());
+        Assertions.assertEquals(SIZE, progress.get());
+        assertFilesClosed();
+    }
+
+    /**
+     * The listener gets an error, if the first offset is not a number.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void invalidFirstOffsetIsReported() throws Exception {
+        storeUpload();
+        server.wrongOffsets.add("invalid");
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        await(assembly.threadList::isEmpty);
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+        Assertions.assertTrue(error.get().getMessage().contains("invalid offset"), error.get().toString());
+    }
+
+    /**
+     * An input is closed, if reading it fails for good.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void unreadableStreamIsClosed() throws Exception {
+        AtomicBoolean closed = new AtomicBoolean();
+        assembly.addFile(new FilterInputStream(new ByteArrayInputStream(content)) {
+            @Override
+            public int read(byte[] buffer, int offset, int length) throws IOException {
+                throw new IOException("unreadable");
+            }
+
+            @Override
+            public void close() {
+                closed.set(true);
+            }
+        }, "field");
+        assembly.save(true);
+
+        await(assembly.threadList::isEmpty);
+        Assertions.assertTrue(error.get().getMessage().contains("unreadable"), error.get().toString());
+        Assertions.assertTrue(closed.get());
     }
 
     /**
@@ -849,6 +1003,11 @@ public class UploadRetryTest {
                 buffer[i] = (byte) ~buffer[i];
             }
             return read;
+        }
+
+        @Override
+        public long skip(long count) throws IOException {
+            return super.skip(Math.min(count, 1000));
         }
     }
 

@@ -31,7 +31,9 @@ class TusUploadRunnable implements Runnable {
     private boolean hasSentChunk = false;
     // The listener was told about a pause, but not yet that the upload goes on.
     private boolean mustReportResume = false;
-    // The server has confirmed the whole upload before a pause.
+    // All uploads were aborted, which is already reported to the listener.
+    private volatile boolean isAborted = false;
+    // The server has confirmed the whole upload, so nothing is left to be sent.
     private boolean isComplete = false;
     // Notices reads from an input which cannot be read again. It is null for files.
     private RequestInputStream requestInput;
@@ -67,10 +69,23 @@ class TusUploadRunnable implements Runnable {
                 requestInput = new RequestInputStream(tusUpload.getInputStream());
                 tusUpload.setInputStream(requestInput);
             }
-            useUploader(tusClient.resumeOrCreateUpload(tusUpload));
-            tusExecutor.makeAttempts();
+            TusUploader uploader;
+            try {
+                uploader = tusClient.resumeOrCreateUpload(tusUpload);
+            } catch (NumberFormatException e) {
+                throw new IOException(name + " got an invalid offset from the server", e);
+            }
+            try {
+                useUploader(uploader);
+                tusExecutor.makeAttempts();
+            } finally {
+                // No attempt follows, so the input is not needed any more.
+                closeInput();
+            }
         } catch (ProtocolException | IOException e) {
-            assembly.threadThrowsRequestException(this.name, e);
+            if (!isAborted) {
+                assembly.threadThrowsRequestException(this.name, e);
+            }
         } finally {
             closeFile();
             assembly.removeThreadFromList(this);
@@ -82,7 +97,8 @@ class TusUploadRunnable implements Runnable {
     }
 
     /**
-     * Closes the file, if this upload has opened one. Input streams given by the customer are left alone.
+     * Closes the file, if this upload has opened one. Input streams given by the customer are left alone, as long as
+     * their upload has not been started.
      */
     void closeFile() {
         if (tusUpload instanceof TusFileUpload) {
@@ -99,6 +115,20 @@ class TusUploadRunnable implements Runnable {
     }
 
     /**
+     * Tells this upload that all uploads were aborted, so that it does not report anything any more.
+     */
+    void setAborted() {
+        isAborted = true;
+    }
+
+    private void countProgress(long bytes) {
+        countedOffset += bytes;
+        if (!isAborted) {
+            assembly.updateUploadProgress(bytes);
+        }
+    }
+
+    /**
      * Continues with a new uploader and corrects the progress to the offset known by the server.
      * @param uploader the new uploader
      */
@@ -109,10 +139,11 @@ class TusUploadRunnable implements Runnable {
         tusUploader = uploader;
         hasSentChunk = false;
         mustReopen = false;
+        // The offset of an empty file does not tell anything, so its request is always sent.
+        isComplete = uploader.getOffset() > 0 && uploader.getOffset() == tusUpload.getSize();
         long correction = uploader.getOffset() - countedOffset;
         if (correction != 0) {
-            countedOffset = uploader.getOffset();
-            assembly.updateUploadProgress(correction);
+            countProgress(correction);
         }
     }
 
@@ -180,7 +211,7 @@ class TusUploadRunnable implements Runnable {
                 throwIfAborted();
                 waitWhilePaused();
                 throwIfAborted();
-                if (mustReopen || mustReportResume) {
+                if (mustReopen || mustReportResume || isComplete) {
                     if (mustReopen && !isComplete) {
                         reopen();
                         throwIfAborted();
@@ -191,7 +222,6 @@ class TusUploadRunnable implements Runnable {
                         throwIfAborted();
                     }
                     if (isComplete) {
-                        closeInput();
                         assembly.uploadCompleted(tusUpload);
                         return;
                     }
@@ -201,15 +231,21 @@ class TusUploadRunnable implements Runnable {
                 hasSentChunk = true;
                 uploadedChunk = tusUploader.uploadChunk();
                 if (uploadedChunk > -1) {
-                    countedOffset += uploadedChunk;
-                    assembly.updateUploadProgress(uploadedChunk);
+                    countProgress(uploadedChunk);
                 }
             }
             tusUploader.finish();
+            if (tusUploader.getOffset() != tusUpload.getSize()) {
+                tusExecutor.setDelays(new int[0]);
+                mustReopen = true;
+                throw new IOException(name + " is incomplete, because its input had " + tusUploader.getOffset()
+                        + " instead of " + tusUpload.getSize() + " bytes");
+            }
             assembly.uploadCompleted(tusUpload);
         } catch (InterruptedException e) {
-            assembly.threadThrowsLocalOperationException(name, e);
-            closeInput();
+            if (!isAborted) {
+                assembly.threadThrowsLocalOperationException(name, e);
+            }
         } finally {
             if (uploadedChunk > -1 && !mustReopen) {
                 try {
@@ -244,7 +280,7 @@ class TusUploadRunnable implements Runnable {
         if ((hasSentChunk || canRewind()) && !mustReopen) {
             tusUploader.finish(false);
             mustReopen = true;
-            isComplete = hasSentChunk && tusUploader.getOffset() == tusUpload.getSize();
+            isComplete |= hasSentChunk && tusUploader.getOffset() == tusUpload.getSize();
         }
         // Without a report that the upload goes on, it is still paused for the listener.
         if (!mustReportResume) {

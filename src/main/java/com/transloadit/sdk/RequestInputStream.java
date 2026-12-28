@@ -1,6 +1,7 @@
 package com.transloadit.sdk;
 
 import java.io.BufferedInputStream;
+import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -47,5 +48,28 @@ class RequestInputStream extends FilterInputStream {
     public int read(byte[] buffer, int offset, int length) throws IOException {
         hasBeenRead = true;
         return super.read(buffer, offset, length);
+    }
+
+    /**
+     * Skips exactly the given number of bytes, because the tus client does not check how many were skipped.
+     * @param count number of bytes
+     * @return the same number, or 0 if it is negative
+     * @throws IOException if the stream ends before
+     */
+    @Override
+    public long skip(long count) throws IOException {
+        long remaining = Math.max(count, 0);
+        while (remaining > 0) {
+            long skipped = super.skip(remaining);
+            if (skipped <= 0) {
+                // Only reading tells whether the stream has ended.
+                if (in.read() == -1) {
+                    throw new EOFException("The input stream ends " + remaining + " bytes before the upload offset");
+                }
+                skipped = 1;
+            }
+            remaining -= skipped;
+        }
+        return Math.max(count, 0);
     }
 }
