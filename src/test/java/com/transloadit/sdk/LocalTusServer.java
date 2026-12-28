@@ -10,6 +10,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -66,6 +67,8 @@ class LocalTusServer implements AutoCloseable {
     private final AtomicInteger dropAfterBytes = new AtomicInteger(-1);
     // Offset told to the client by the next requests asking for it, instead of the real one.
     final Queue<String> wrongOffsets = new ConcurrentLinkedQueue<String>();
+    // Method and Transloadit-Client header of each upload request and each request for the update stream.
+    final List<String> clientHeaders = new CopyOnWriteArrayList<String>();
     private final HttpServer server;
     private RefusingProxy proxy;
     private final ExecutorService executor = Executors.newCachedThreadPool();
@@ -74,6 +77,7 @@ class LocalTusServer implements AutoCloseable {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("localhost"), 0), 0);
         server.createContext("/assemblies", this::handleAssembly);
         server.createContext("/files", this::handleTus);
+        server.createContext("/updates", this::handleUpdates);
         server.setExecutor(executor);
         server.start();
     }
@@ -115,13 +119,30 @@ class LocalTusServer implements AutoCloseable {
         drain(exchange.getRequestBody());
         String url = getUrl() + exchange.getRequestURI().getPath();
         byte[] body = ("{\"ok\":\"ASSEMBLY_UPLOADING\",\"assembly_url\":\"" + url + "\",\"assembly_ssl_url\":\"" + url
-                + "\",\"tus_url\":\"" + getUrl() + "/files\"}").getBytes(StandardCharsets.UTF_8);
+                + "\",\"tus_url\":\"" + getUrl() + "/files\",\"update_stream_url\":\"" + getUrl()
+                + "/updates\"}").getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(200, body.length);
         exchange.getResponseBody().write(body);
         exchange.close();
     }
 
+    private void handleUpdates(HttpExchange exchange) throws IOException {
+        recordClientHeader("updates", exchange);
+        byte[] body = "data: assembly_finished\n\n".getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+        exchange.sendResponseHeaders(200, body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
+    }
+
+    private void recordClientHeader(String request, HttpExchange exchange) {
+        clientHeaders.add(request + " " + String.join(",", exchange.getRequestHeaders()
+                .getOrDefault("Transloadit-Client", Collections.<String>emptyList())));
+    }
+
     private void handleTus(HttpExchange exchange) throws IOException {
+        String override = exchange.getRequestHeaders().getFirst("X-HTTP-Method-Override");
+        recordClientHeader(override == null ? exchange.getRequestMethod() : override, exchange);
         String path = exchange.getRequestURI().getPath();
         if (path.equals("/files")) {
             int index = add(new Upload(exchange.getRequestHeaders().getFirst("Upload-Metadata")));

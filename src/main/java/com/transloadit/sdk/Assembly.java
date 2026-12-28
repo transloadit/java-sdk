@@ -96,6 +96,7 @@ public class Assembly extends OptionsBuilder {
         this.files = files;
         this.options = options;
         tusClient = new TusClient();
+        tusClient.setHeaders(Collections.singletonMap("Transloadit-Client", transloadit.getVersionInfo()));
         tusURLStore = new SynchronizedURLStore();
         uploads = new ArrayList<TusUpload>();
         fileStreams = new HashMap<String, InputStream>();
@@ -617,6 +618,7 @@ public class Assembly extends OptionsBuilder {
     private void listenToServerSentEvents(AssemblyResponse response) throws LocalOperationException {
         final URI sseUpdateStreamUrl = URI.create(response.getUpdateStreamUrl());
         final ConnectStrategy connectStrategy = ConnectStrategy.http(sseUpdateStreamUrl)
+                .header("Transloadit-Client", transloadit.getVersionInfo())
                 .connectTimeout(30, TimeUnit.SECONDS).readTimeout(1, TimeUnit.MINUTES);
         final RetryDelayStrategy retryStrategy = RetryDelayStrategy.defaultStrategy().maxDelay(3, TimeUnit.SECONDS);
         final ErrorStrategy errorStrategy = ErrorStrategy.alwaysContinue();

@@ -1,3 +1,29 @@
+### 2.3.0 / 2026-12-28
+
+File uploads now continue reliably after a broken connection.
+
+**Fixed**
+
+- After a broken connection, an upload continues where the server stopped. Before, it could fail although the SDK tried again.
+- If you keep upload addresses in a `TusURLStore`, adding the same file to a second Assembly no longer continues the upload of the first one. Before, the second Assembly did not get its file.
+- If a file changes while its upload is paused or interrupted, the upload stops with an error instead of mixing old and new content. The SDK compares the size and the modification time.
+- `abortUploads()` no longer fails when no upload has started, and an aborted upload no longer sends more data or reports a second error.
+- Pausing or resuming uploads while another one finishes no longer fails.
+- `getBill()` works with default locales that use other digits than 0–9.
+- Code that uses the JSON objects returned by the SDK compiles without adding `org.json` yourself.
+
+**Please check in your code**
+
+- `resumeUploads()` returns at once. Errors go to `onError` of your listener, and `onFileUploadResumed` is called once the upload really continues.
+- Uploads from an `InputStream` can't be read again. If the connection breaks while sending, they fail with a clear error. Use `addFile(File, name)` where you can.
+- The reported progress can go down after a broken connection, because the server may have received less than was sent.
+- If you use your own `TusURLStore`: several threads can call it, `remove()` is called after a successful upload, and the keys look different. Uploads started with an older version start from the beginning.
+- If you override `getTusUploadInstance(File)` and return a plain `TusUpload`, that upload does not continue after a broken connection.
+
+**Also new**
+
+- Uploads and live updates now send the name and version of the SDK, like all other requests.
+
 ### 2.2.5 / 2026-12-28
 
 - IDs are now escaped in request addresses. An empty ID, `.` and `..` throw a `LocalOperationException`. Pass IDs unescaped.
