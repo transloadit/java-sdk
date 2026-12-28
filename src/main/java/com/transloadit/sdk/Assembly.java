@@ -8,7 +8,6 @@ import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.AssemblyResponse;
 import io.tus.java.client.ProtocolException;
 import io.tus.java.client.TusClient;
-import io.tus.java.client.TusURLMemoryStore;
 import io.tus.java.client.TusURLStore;
 import io.tus.java.client.TusUpload;
 // CHECKSTYLE:OFF
@@ -26,14 +25,19 @@ import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * This class represents a new assembly being created.
@@ -57,6 +61,14 @@ public class Assembly extends OptionsBuilder {
 
     private long uploadSize;
     private long uploadedBytes;
+    // Fingerprints of the uploads started last, and those of these uploads which are not complete yet.
+    private Set<String> fingerprints = new HashSet<String>();
+    private Set<TusUpload> incompleteUploads = new HashSet<TusUpload>();
+    // Input streams which an upload has started to read.
+    private final Set<InputStream> readStreams = Collections.synchronizedSet(
+            Collections.newSetFromMap(new IdentityHashMap<InputStream, Boolean>()));
+    // Whether the listener was already told about an error or abort of the uploads started last.
+    private final AtomicBoolean isErrorReported = new AtomicBoolean();
     protected int uploadChunkSize = 0;
 
     /**
@@ -84,7 +96,7 @@ public class Assembly extends OptionsBuilder {
         this.files = files;
         this.options = options;
         tusClient = new TusClient();
-        tusURLStore = new TusURLMemoryStore();
+        tusURLStore = new SynchronizedURLStore();
         uploads = new ArrayList<TusUpload>();
         fileStreams = new HashMap<String, InputStream>();
         shouldWaitForCompletion = false;
@@ -128,6 +140,9 @@ public class Assembly extends OptionsBuilder {
      * will override the content of the
      * existing name. This also means that previously added and similarly named
      * {@link java.io.File Files} will be replaced.
+     * An input stream cannot be read again, so its upload is only continued after an error if nothing had been read
+     * for the failed request. Uploads of a {@link java.io.File} are always continued.
+     * Before the Assembly is saved again, a stream which was already read must be replaced with this method.
      *
      * @param inputStream {@link InputStream} the file to be uploaded.
      * @param name        {@link String} the field name of the file when submitted
@@ -135,6 +150,7 @@ public class Assembly extends OptionsBuilder {
      */
     public void addFile(InputStream inputStream, String name) {
         fileStreams.put(name, inputStream);
+        readStreams.remove(inputStream);
 
         // remove duplicate key
         if (files.containsKey(name)) {
@@ -151,6 +167,7 @@ public class Assembly extends OptionsBuilder {
     public void addFile(InputStream inputStream) {
         String name = "file";
         fileStreams.put(normalizeDuplicateName(name), inputStream);
+        readStreams.remove(inputStream);
     }
 
     /**
@@ -248,6 +265,12 @@ public class Assembly extends OptionsBuilder {
      */
     public AssemblyResponse save(boolean isResumable)
             throws RequestException, LocalOperationException {
+        for (Map.Entry<String, InputStream> entry : fileStreams.entrySet()) {
+            if (readStreams.contains(entry.getValue())) {
+                throw new LocalOperationException("The input stream of " + entry.getKey() + " was already used by an "
+                        + "earlier upload. Replace it with addFile() before saving the Assembly again.");
+            }
+        }
         Request request = new Request(getClient());
         if (!steps.toMap().isEmpty()) {
             options.put("steps", steps.toMap());
@@ -380,6 +403,9 @@ public class Assembly extends OptionsBuilder {
 
     protected void processTusFile(File file, String fieldName, String assemblyUrl) throws IOException {
         TusUpload upload = getTusUploadInstance(file);
+        // An upload belongs to one field of one Assembly and must not be continued for another one.
+        upload.setFingerprint(getFingerprint("file", fieldName, upload.getFingerprint(), file.lastModified(),
+                assemblyUrl));
 
         Map<String, String> metadata = new HashMap<String, String>();
         metadata.put("filename", file.getName());
@@ -404,7 +430,8 @@ public class Assembly extends OptionsBuilder {
             throws IOException {
         TusUpload tusUpload = new TusUpload();
         tusUpload.setInputStream(inputStream);
-        tusUpload.setFingerprint(String.format("%s-%d-%s", fieldName, inputStream.available(), assemblyUrl));
+        // The content of a stream is unknown, so another stream must never continue its upload.
+        tusUpload.setFingerprint(getFingerprint("stream", fieldName, UUID.randomUUID(), assemblyUrl));
         tusUpload.setSize(inputStream.available());
 
         return tusUpload;
@@ -418,7 +445,17 @@ public class Assembly extends OptionsBuilder {
      * @throws FileNotFoundException when there's a failure with file retrieval.
      */
     protected TusUpload getTusUploadInstance(File file) throws FileNotFoundException {
-        return new TusUpload(file);
+        return new TusFileUpload(file);
+    }
+
+    /**
+     * Joins the parts of a fingerprint as JSON, so that different parts never lead to the same fingerprint.
+     *
+     * @param parts the type of the upload and everything that identifies it
+     * @return the fingerprint
+     */
+    private static String getFingerprint(Object... parts) {
+        return new JSONArray(parts).toString();
     }
 
     /**
@@ -503,6 +540,15 @@ public class Assembly extends OptionsBuilder {
             runnableAssemblyListener = getAssemblyListener();
         }
         uploadSize = getUploadSize();
+        synchronized (this) {
+            uploadedBytes = 0;
+            isErrorReported.set(false);
+            fingerprints = new HashSet<String>();
+            for (TusUpload upload : uploads) {
+                fingerprints.add(upload.getFingerprint());
+            }
+            incompleteUploads = new HashSet<TusUpload>(uploads);
+        }
         executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(maxParallelUploads);
         while (!uploads.isEmpty()) {
             final TusUpload tusUpload = uploads.remove(0);
@@ -676,10 +722,11 @@ public class Assembly extends OptionsBuilder {
     }
 
     /***
-     * Resume parallel file uploads.
+     * Resume parallel file uploads. This does not wait for the server: failing requests are retried
+     * and finally reported to {@link AssemblyListener#onError(Exception)}.
      *
-     * @throws LocalOperationException - If the resume operation fails inside the upload runnable.
-     * @throws RequestException - If the resume operation fails on the server side.
+     * @throws LocalOperationException - Not thrown any more, only declared for compatibility.
+     * @throws RequestException - Not thrown any more, only declared for compatibility.
      */
     public void resumeUploads() throws LocalOperationException, RequestException {
         for (TusUploadRunnable thread : copyThreadList()) {
@@ -689,7 +736,7 @@ public class Assembly extends OptionsBuilder {
 
     /**
      * Copies the thread list, because uploads can start and finish while it is being iterated.
-     * The lock is not held during iteration, as resuming sends requests.
+     * The lock is not held during iteration, so that uploads are not blocked.
      *
      * @return the current upload threads
      */
@@ -734,10 +781,16 @@ public class Assembly extends OptionsBuilder {
      */
     protected void abortUploads(Exception e) {
         if (executor != null) {
-            executor.shutdownNow();
+            for (TusUploadRunnable thread : copyThreadList()) {
+                thread.setAborted();
+            }
+            for (Runnable queued : executor.shutdownNow()) {
+                ((TusUploadRunnable) queued).closeFile();
+                removeThreadFromList((TusUploadRunnable) queued);
+            }
         }
         // The listener is only set once uploads have been started.
-        if (runnableAssemblyListener != null) {
+        if (runnableAssemblyListener != null && isErrorReported.compareAndSet(false, true)) {
             runnableAssemblyListener.onError(e);
         }
     }
@@ -750,6 +803,42 @@ public class Assembly extends OptionsBuilder {
     void removeThreadFromList(TusUploadRunnable tusUploadThread) {
         synchronized (threadList) {
             threadList.remove(tusUploadThread);
+        }
+    }
+
+    /**
+     * Remembers that an input stream cannot be uploaded from its start any more.
+     *
+     * @param inputStream the input stream
+     */
+    void markAsRead(InputStream inputStream) {
+        readStreams.add(inputStream);
+    }
+
+    /**
+     * Removes the stored address of an input stream, because its random fingerprint is never used again.
+     *
+     * @param upload the upload which has ended
+     */
+    void removeStreamAddress(TusUpload upload) {
+        if (upload.getFingerprint().startsWith("[\"stream\",") && tusClient.resumingEnabled()) {
+            tusURLStore.remove(upload.getFingerprint());
+        }
+    }
+
+    /**
+     * Removes the stored upload addresses once all uploads are complete. Until then, they are needed in order not to
+     * upload complete files again, if the Assembly is saved again after an error. Uploads which are still running from
+     * an earlier save are ignored.
+     *
+     * @param upload the upload which is complete now
+     */
+    synchronized void uploadCompleted(TusUpload upload) {
+        if (incompleteUploads.remove(upload) && incompleteUploads.isEmpty()
+                && tusClient.resumingEnabled()) {
+            for (String fingerprint : fingerprints) {
+                tusURLStore.remove(fingerprint);
+            }
         }
     }
 
