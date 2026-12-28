@@ -6,7 +6,7 @@ File uploads now continue reliably after a broken connection.
 
 - After a broken connection, an upload continues where the server stopped. Before, it could fail although the SDK tried again.
 - If you keep upload addresses in a `TusURLStore`, adding the same file to a second Assembly no longer continues the upload of the first one. Before, the second Assembly did not get its file.
-- If a file changes while its upload is paused or interrupted, the upload stops with an error instead of mixing old and new content.
+- If a file changes while its upload is paused or interrupted, the upload stops with an error instead of mixing old and new content. The SDK compares the size and the modification time.
 - `abortUploads()` no longer fails when no upload has started, and an aborted upload no longer sends more data or reports a second error.
 - Pausing or resuming uploads while another one finishes no longer fails.
 - `getBill()` works with default locales that use other digits than 0–9.

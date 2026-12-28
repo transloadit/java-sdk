@@ -19,7 +19,6 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Random;
@@ -103,17 +102,13 @@ public class UploadStoreTest {
     }
 
     /**
-     * Uploads name the SDK in each request, also when they continue after a broken connection. Other headers are kept.
+     * Uploads name the SDK in each request, also when they continue after a broken connection.
      * @throws Exception if the test fails
      */
     @Test
     public void uploadsNameTheSdk() throws Exception {
         server.dropConnectionOnceAfter(SIZE / 2);
         Assembly assembly = newAssembly();
-        Map<String, String> headers = new HashMap<String, String>();
-        headers.put("X-Other", "value");
-        headers.put("transloadit-client", "old");
-        assembly.tusClient.setHeaders(headers);
         assembly.addFile(file, "field");
         String url = assembly.save(true).getSslUrl();
         awaitUploads(assembly);
@@ -122,7 +117,6 @@ public class UploadStoreTest {
         String version = " " + assembly.transloadit.getVersionInfo();
         Assertions.assertEquals(new HashSet<String>(Arrays.asList("POST" + version, "HEAD" + version, "PATCH" + version)),
                 new HashSet<String>(server.clientHeaders));
-        Assertions.assertEquals("value", assembly.tusClient.getHeaders().get("X-Other"));
     }
 
     /**

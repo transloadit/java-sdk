@@ -96,6 +96,7 @@ public class Assembly extends OptionsBuilder {
         this.files = files;
         this.options = options;
         tusClient = new TusClient();
+        tusClient.setHeaders(Collections.singletonMap("Transloadit-Client", transloadit.getVersionInfo()));
         tusURLStore = new SynchronizedURLStore();
         uploads = new ArrayList<TusUpload>();
         fileStreams = new HashMap<String, InputStream>();
@@ -347,17 +348,6 @@ public class Assembly extends OptionsBuilder {
     protected void processTusFiles(String assemblyUrl, String tusUrl) throws IOException {
         tusClient.setUploadCreationURL(new URL(tusUrl));
         tusClient.enableResuming(tusURLStore);
-        Map<String, String> headers = new HashMap<String, String>();
-        if (tusClient.getHeaders() != null) {
-            for (Map.Entry<String, String> header : tusClient.getHeaders().entrySet()) {
-                // Names of headers are case-insensitive, so another spelling would be sent as a second value.
-                if (!"Transloadit-Client".equalsIgnoreCase(header.getKey())) {
-                    headers.put(header.getKey(), header.getValue());
-                }
-            }
-        }
-        headers.put("Transloadit-Client", transloadit.getVersionInfo());
-        tusClient.setHeaders(headers);
 
         for (Map.Entry<String, File> entry : files.entrySet()) {
             processTusFile(entry.getValue(), entry.getKey(), assemblyUrl);
