@@ -31,6 +31,10 @@ class TusUploadRunnable implements Runnable {
     private boolean hasSentChunk = false;
     // The listener was told about a pause, but not yet that the upload goes on.
     private boolean mustReportResume = false;
+    // The server has confirmed the whole upload before a pause.
+    private boolean isComplete = false;
+    // Notices reads from an input which cannot be read again. It is null for files.
+    private RequestInputStream requestInput;
     // Offset up to which the upload has been counted as progress.
     private long countedOffset = 0;
     protected final Object lock;
@@ -59,6 +63,10 @@ class TusUploadRunnable implements Runnable {
      */
     public void run() {
         try {
+            if (!canRewind()) {
+                requestInput = new RequestInputStream(tusUpload.getInputStream());
+                tusUpload.setInputStream(requestInput);
+            }
             useUploader(tusClient.resumeOrCreateUpload(tusUpload));
             tusExecutor.makeAttempts();
         } catch (ProtocolException | IOException e) {
@@ -67,6 +75,10 @@ class TusUploadRunnable implements Runnable {
             closeFile();
             assembly.removeThreadFromList(this);
         }
+    }
+
+    private boolean canRewind() {
+        return tusUpload instanceof TusFileUpload && ((TusFileUpload) tusUpload).canRewind();
     }
 
     /**
@@ -105,6 +117,32 @@ class TusUploadRunnable implements Runnable {
     }
 
     /**
+     * Opens a new uploader for the same upload at the offset known by the server.
+     * @throws ProtocolException if the server rejects the request
+     * @throws IOException if the request fails or the upload cannot be continued at that offset
+     */
+    private void reopen() throws ProtocolException, IOException {
+        if (canRewind() && !((TusFileUpload) tusUpload).rewind()) {
+            tusExecutor.setDelays(new int[0]);
+            throw new IOException(name + " cannot be continued, because its file was changed meanwhile");
+        }
+        TusUploader uploader;
+        try {
+            uploader = tusClient.beginOrResumeUploadFromURL(tusUpload, tusUploader.getUploadURL());
+        } catch (NumberFormatException e) {
+            throw new IOException(name + " got an invalid offset from the server", e);
+        }
+        // An input stream is exactly at the end of what was confirmed before, and cannot go anywhere else.
+        if (!canRewind() && uploader.getOffset() != tusUploader.getOffset()) {
+            tusExecutor.setDelays(new int[0]);
+            throw new IOException(name + " cannot be continued, because the server is at offset "
+                    + uploader.getOffset() + " instead of " + tusUploader.getOffset()
+                    + " and its input stream cannot be read again");
+        }
+        useUploader(uploader);
+    }
+
+    /**
      * Returns a {@link TusExecutor} instance, which handles upload coordination.
      * This Executor also handles pause States if it's calling thread is paused.
      * @return {@link TusExecutor}
@@ -117,8 +155,8 @@ class TusUploadRunnable implements Runnable {
                     uploadChunks();
                 } catch (ProtocolException | IOException e) {
                     boolean isRetryable = !(e instanceof ProtocolException) || ((ProtocolException) e).shouldRetry();
-                    // Failing to open a new uploader does not read from an input stream, so that can be retried.
-                    if (isRetryable && !mustReopen && !(tusUpload instanceof TusFileUpload)) {
+                    // Requests which fail before they read from an input stream can be retried.
+                    if (isRetryable && !mustReopen && !canRewind() && requestInput.hasBeenRead()) {
                         setDelays(new int[0]);
                         throw new IOException(name + " was interrupted and not retried, because its input stream "
                                 + "cannot be read again. Reason: " + e.getMessage(), e);
@@ -142,18 +180,22 @@ class TusUploadRunnable implements Runnable {
                 throwIfAborted();
                 waitWhilePaused();
                 throwIfAborted();
-                if (mustReopen) {
-                    if (tusUpload instanceof TusFileUpload && !((TusFileUpload) tusUpload).reopen()) {
-                        tusExecutor.setDelays(new int[0]);
-                        throw new IOException(name + " cannot be continued, because its file was changed meanwhile");
+                if (mustReopen || mustReportResume) {
+                    if (mustReopen && !isComplete) {
+                        reopen();
+                        throwIfAborted();
                     }
-                    useUploader(tusClient.beginOrResumeUploadFromURL(tusUpload, tusUploader.getUploadURL()));
-                    throwIfAborted();
-                }
-                if (mustReportResume) {
-                    mustReportResume = false;
-                    assembly.getRunnableAssemblyListener().onFileUploadResumed(name);
-                    throwIfAborted();
+                    if (mustReportResume) {
+                        mustReportResume = false;
+                        assembly.getRunnableAssemblyListener().onFileUploadResumed(name);
+                        throwIfAborted();
+                    }
+                    if (isComplete) {
+                        closeInput();
+                        return;
+                    }
+                    // The upload may have been paused again meanwhile.
+                    continue;
                 }
                 hasSentChunk = true;
                 uploadedChunk = tusUploader.uploadChunk();
@@ -169,7 +211,8 @@ class TusUploadRunnable implements Runnable {
         } finally {
             if (uploadedChunk > -1 && !mustReopen) {
                 try {
-                    tusUploader.finish();
+                    // The input stays open for the next attempt.
+                    tusUploader.finish(false);
                 } catch (ProtocolException | IOException e) {
                     // The upload has failed or was aborted before, and only that is reported.
                 }
@@ -195,14 +238,18 @@ class TusUploadRunnable implements Runnable {
                 return;
             }
         }
-        // A file is always opened again, which also checks that it is unchanged.
-        if ((hasSentChunk || tusUpload instanceof TusFileUpload) && !mustReopen) {
+        // A new uploader is always opened for a file, which also checks that the file is unchanged.
+        if ((hasSentChunk || canRewind()) && !mustReopen) {
             tusUploader.finish(false);
             mustReopen = true;
+            isComplete = hasSentChunk && tusUploader.getOffset() == tusUpload.getSize();
         }
-        mustReportResume = true;
-        // The listener is called without the lock, as it may wait for a thread which pauses or resumes.
-        assembly.getRunnableAssemblyListener().onFileUploadPaused(name);
+        // Without a report that the upload goes on, it is still paused for the listener.
+        if (!mustReportResume) {
+            mustReportResume = true;
+            // The listener is called without the lock, as it may wait for a thread which pauses or resumes.
+            assembly.getRunnableAssemblyListener().onFileUploadPaused(name);
+        }
         synchronized (lock) {
             while (isPaused) {
                 lock.wait();

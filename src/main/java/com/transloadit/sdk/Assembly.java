@@ -127,7 +127,8 @@ public class Assembly extends OptionsBuilder {
      * will override the content of the
      * existing name. This also means that previously added and similarly named
      * {@link java.io.File Files} will be replaced.
-     * An input stream cannot be read again, so only uploads of a {@link java.io.File} are continued after an error.
+     * An input stream cannot be read again, so its upload is only continued after an error if nothing had been read
+     * for the failed request. Uploads of a {@link java.io.File} are always continued.
      *
      * @param inputStream {@link InputStream} the file to be uploaded.
      * @param name        {@link String} the field name of the file when submitted

@@ -64,7 +64,10 @@ class LocalTusServer implements AutoCloseable {
     final AtomicInteger patchRequests = new AtomicInteger();
     final AtomicInteger droppedConnections = new AtomicInteger();
     private final AtomicInteger dropAfterBytes = new AtomicInteger(-1);
+    // Offset told to the client by the next requests asking for it, instead of the real one.
+    final Queue<String> wrongOffsets = new ConcurrentLinkedQueue<String>();
     private final HttpServer server;
+    private RefusingProxy proxy;
     private final ExecutorService executor = Executors.newCachedThreadPool();
 
     LocalTusServer() throws IOException {
@@ -76,7 +79,18 @@ class LocalTusServer implements AutoCloseable {
     }
 
     String getUrl() {
-        return "http://localhost:" + server.getAddress().getPort();
+        return "http://localhost:" + (proxy == null ? server.getAddress().getPort() : proxy.getPort());
+    }
+
+    /**
+     * Closes the connections of the first upload requests before their body is read. This changes the address of
+     * the server.
+     * @param count number of refused requests
+     * @return the proxy which refuses them
+     */
+    RefusingProxy refuseUploadRequests(int count) throws IOException {
+        proxy = new RefusingProxy(server.getAddress().getPort(), count);
+        return proxy;
     }
 
     /**
@@ -131,7 +145,9 @@ class LocalTusServer implements AutoCloseable {
             }
             receive(exchange.getRequestBody(), upload);
         }
-        exchange.getResponseHeaders().set("Upload-Offset", Integer.toString(upload.getBytes().length));
+        String wrongOffset = exchange.getRequestMethod().equals("HEAD") ? wrongOffsets.poll() : null;
+        exchange.getResponseHeaders().set("Upload-Offset",
+                wrongOffset == null ? Integer.toString(upload.getBytes().length) : wrongOffset);
         respond(exchange, exchange.getRequestMethod().equals("HEAD") ? 200 : 204);
     }
 
@@ -162,6 +178,8 @@ class LocalTusServer implements AutoCloseable {
     }
 
     private static void respond(HttpExchange exchange, int status) throws IOException {
+        // On Java 8, this server sometimes drops a connection while the client uses it again.
+        exchange.getResponseHeaders().set("Connection", "close");
         exchange.getResponseHeaders().set("Tus-Resumable", "1.0.0");
         exchange.sendResponseHeaders(status, -1);
         exchange.close();
@@ -169,6 +187,9 @@ class LocalTusServer implements AutoCloseable {
 
     @Override
     public void close() {
+        if (proxy != null) {
+            proxy.close();
+        }
         server.stop(0);
         executor.shutdownNow();
     }
