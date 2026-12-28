@@ -26,8 +26,10 @@ import java.net.URI;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,6 +58,9 @@ public class Assembly extends OptionsBuilder {
 
     private long uploadSize;
     private long uploadedBytes;
+    // Fingerprints of the uploads started last, and those of them which are not complete yet.
+    private Set<String> fingerprints = new HashSet<String>();
+    private Set<String> incompleteFingerprints = new HashSet<String>();
     protected int uploadChunkSize = 0;
 
     /**
@@ -325,7 +330,6 @@ public class Assembly extends OptionsBuilder {
     protected void processTusFiles(String assemblyUrl, String tusUrl) throws IOException {
         tusClient.setUploadCreationURL(new URL(tusUrl));
         tusClient.enableResuming(tusURLStore);
-        tusClient.enableRemoveFingerprintOnSuccess();
 
         for (Map.Entry<String, File> entry : files.entrySet()) {
             processTusFile(entry.getValue(), entry.getKey(), assemblyUrl);
@@ -518,6 +522,14 @@ public class Assembly extends OptionsBuilder {
             runnableAssemblyListener = getAssemblyListener();
         }
         uploadSize = getUploadSize();
+        synchronized (this) {
+            uploadedBytes = 0;
+            fingerprints = new HashSet<String>();
+            for (TusUpload upload : uploads) {
+                fingerprints.add(upload.getFingerprint());
+            }
+            incompleteFingerprints = new HashSet<String>(fingerprints);
+        }
         executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(maxParallelUploads);
         while (!uploads.isEmpty()) {
             final TusUpload tusUpload = uploads.remove(0);
@@ -752,6 +764,7 @@ public class Assembly extends OptionsBuilder {
         if (executor != null) {
             for (Runnable queued : executor.shutdownNow()) {
                 ((TusUploadRunnable) queued).closeFile();
+                removeThreadFromList((TusUploadRunnable) queued);
             }
         }
         // The listener is only set once uploads have been started.
@@ -768,6 +781,21 @@ public class Assembly extends OptionsBuilder {
     void removeThreadFromList(TusUploadRunnable tusUploadThread) {
         synchronized (threadList) {
             threadList.remove(tusUploadThread);
+        }
+    }
+
+    /**
+     * Removes the stored upload addresses once all uploads are complete. Until then, they are needed in order not to
+     * upload complete files again, if the Assembly is saved again after an error.
+     *
+     * @param upload the upload which is complete now
+     */
+    synchronized void uploadCompleted(TusUpload upload) {
+        if (incompleteFingerprints.remove(upload.getFingerprint()) && incompleteFingerprints.isEmpty()
+                && tusClient.resumingEnabled()) {
+            for (String fingerprint : fingerprints) {
+                tusURLStore.remove(fingerprint);
+            }
         }
     }
 

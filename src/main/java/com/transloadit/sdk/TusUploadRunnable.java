@@ -192,6 +192,7 @@ class TusUploadRunnable implements Runnable {
                     }
                     if (isComplete) {
                         closeInput();
+                        assembly.uploadCompleted(tusUpload);
                         return;
                     }
                     // The upload may have been paused again meanwhile.
@@ -205,6 +206,7 @@ class TusUploadRunnable implements Runnable {
                 }
             }
             tusUploader.finish();
+            assembly.uploadCompleted(tusUpload);
         } catch (InterruptedException e) {
             assembly.threadThrowsLocalOperationException(name, e);
             closeInput();

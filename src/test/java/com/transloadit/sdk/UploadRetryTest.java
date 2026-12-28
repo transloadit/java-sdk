@@ -736,7 +736,9 @@ public class UploadRetryTest {
         assembly.save(true);
         await(paused::get);
 
+        TusUploadRunnable queued = assembly.threadList.get(1);
         assembly.abortUploads();
+        Assertions.assertFalse(assembly.threadList.contains(queued));
         Assertions.assertEquals(2, openedUploads.size());
         awaitFilesClosed();
     }

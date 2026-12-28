@@ -181,6 +181,38 @@ public class UploadStoreTest {
     }
 
     /**
+     * Saving an Assembly again after an abort only uploads what is missing, and counts progress from the start.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void savingAgainKeepsCompleteFiles() throws Exception {
+        AtomicLong progress = new AtomicLong();
+        Assembly assembly = newAssembly();
+        assembly.setMaxParallelUploads(1);
+        assembly.assemblyListener = listenerAt(SIZE + 50000, assembly::abortUploads);
+        assembly.addFile(file, "a");
+        assembly.addFile(file, "b");
+        String url = assembly.save(true).getSslUrl();
+        awaitUploads(assembly);
+        Assertions.assertEquals(2, server.uploads.size());
+
+        assembly.assemblyListener = Mockito.mock(AssemblyListener.class);
+        Mockito.doAnswer(invocation -> {
+            progress.set(invocation.getArgument(0));
+            return null;
+        }).when(assembly.assemblyListener).onFileUploadProgress(Mockito.anyLong(), Mockito.anyLong());
+        assembly.save(true);
+        awaitUploads(assembly);
+
+        Assertions.assertEquals(2, server.uploads.size());
+        String firstField = server.uploads.get(0).getMetadata("fieldname");
+        assertUpload(0, url, firstField);
+        assertUpload(1, url, firstField.equals("a") ? "b" : "a");
+        Assertions.assertEquals(2 * SIZE, progress.get());
+        Assertions.assertTrue(addresses.isEmpty(), addresses.toString());
+    }
+
+    /**
      * An interrupted upload is not continued, if the file was changed since then.
      * @throws Exception if the test fails
      */
