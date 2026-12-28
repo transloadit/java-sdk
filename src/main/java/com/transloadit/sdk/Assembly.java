@@ -347,6 +347,17 @@ public class Assembly extends OptionsBuilder {
     protected void processTusFiles(String assemblyUrl, String tusUrl) throws IOException {
         tusClient.setUploadCreationURL(new URL(tusUrl));
         tusClient.enableResuming(tusURLStore);
+        Map<String, String> headers = new HashMap<String, String>();
+        if (tusClient.getHeaders() != null) {
+            for (Map.Entry<String, String> header : tusClient.getHeaders().entrySet()) {
+                // Names of headers are case-insensitive, so another spelling would be sent as a second value.
+                if (!"Transloadit-Client".equalsIgnoreCase(header.getKey())) {
+                    headers.put(header.getKey(), header.getValue());
+                }
+            }
+        }
+        headers.put("Transloadit-Client", transloadit.getVersionInfo());
+        tusClient.setHeaders(headers);
 
         for (Map.Entry<String, File> entry : files.entrySet()) {
             processTusFile(entry.getValue(), entry.getKey(), assemblyUrl);
@@ -617,6 +628,7 @@ public class Assembly extends OptionsBuilder {
     private void listenToServerSentEvents(AssemblyResponse response) throws LocalOperationException {
         final URI sseUpdateStreamUrl = URI.create(response.getUpdateStreamUrl());
         final ConnectStrategy connectStrategy = ConnectStrategy.http(sseUpdateStreamUrl)
+                .header("Transloadit-Client", transloadit.getVersionInfo())
                 .connectTimeout(30, TimeUnit.SECONDS).readTimeout(1, TimeUnit.MINUTES);
         final RetryDelayStrategy retryStrategy = RetryDelayStrategy.defaultStrategy().maxDelay(3, TimeUnit.SECONDS);
         final ErrorStrategy errorStrategy = ErrorStrategy.alwaysContinue();
