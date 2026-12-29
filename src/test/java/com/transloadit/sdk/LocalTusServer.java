@@ -15,8 +15,10 @@ import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -69,6 +71,13 @@ class LocalTusServer implements AutoCloseable {
     final Queue<String> wrongOffsets = new ConcurrentLinkedQueue<String>();
     // Method and Transloadit-Client header of each upload request and each request for the update stream.
     final List<String> clientHeaders = new CopyOnWriteArrayList<String>();
+    // If set, the update stream stays open and sends the final event only once this is counted down.
+    volatile CountDownLatch finishUpdates;
+    // If set, requests for the update stream fail.
+    volatile boolean refuseUpdates;
+    // Called before the server answers a request asking for an offset.
+    volatile Runnable beforeOffset = () -> { };
+    final AtomicInteger openUpdateStreams = new AtomicInteger();
     private final HttpServer server;
     private RefusingProxy proxy;
     private final ExecutorService executor = Executors.newCachedThreadPool();
@@ -128,11 +137,27 @@ class LocalTusServer implements AutoCloseable {
 
     private void handleUpdates(HttpExchange exchange) throws IOException {
         recordClientHeader("updates", exchange);
+        if (refuseUpdates) {
+            respond(exchange, 503);
+            return;
+        }
         byte[] body = "data: assembly_finished\n\n".getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
-        exchange.sendResponseHeaders(200, body.length);
-        exchange.getResponseBody().write(body);
-        exchange.close();
+        exchange.sendResponseHeaders(200, 0);
+        openUpdateStreams.incrementAndGet();
+        try {
+            // Writing fails as soon as the client has closed the connection.
+            while (finishUpdates != null && !finishUpdates.await(20, TimeUnit.MILLISECONDS)) {
+                exchange.getResponseBody().write(":\n".getBytes(StandardCharsets.UTF_8));
+                exchange.getResponseBody().flush();
+            }
+            exchange.getResponseBody().write(body);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            openUpdateStreams.decrementAndGet();
+            exchange.close();
+        }
     }
 
     private void recordClientHeader(String request, HttpExchange exchange) {
@@ -151,6 +176,9 @@ class LocalTusServer implements AutoCloseable {
             return;
         }
 
+        if (exchange.getRequestMethod().equals("HEAD")) {
+            beforeOffset.run();
+        }
         Integer failure = exchange.getRequestMethod().equals("HEAD") ? offsetFailures.poll() : null;
         if (failure != null) {
             respond(exchange, failure);
