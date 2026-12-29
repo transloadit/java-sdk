@@ -1,3 +1,11 @@
+### Unreleased
+
+**Fixed**
+
+- `abortUploads()` now also works while `save()` is still creating the Assembly. Before, the uploads started anyway, or `save()` could fail. Your listener gets the error "Uploads aborted" once. The Assembly itself is not cancelled, and `save()` does not wait for it.
+- After `abortUploads()`, an upload that was still waiting is no longer started.
+- If a file can't be opened during `save()`, the other files are closed, and the next `save()` no longer uploads them in addition.
+
 ### 2.3.0 / 2026-12-28
 
 File uploads now continue reliably after a broken connection.

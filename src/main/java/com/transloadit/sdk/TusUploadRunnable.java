@@ -68,6 +68,10 @@ class TusUploadRunnable implements Runnable {
      */
     public void run() {
         try {
+            if (isAborted) {
+                // Aborted while it was waiting for another upload.
+                return;
+            }
             if (!canRewind()) {
                 originalInput = tusUpload.getInputStream();
                 requestInput = new RequestInputStream(originalInput);
@@ -106,7 +110,7 @@ class TusUploadRunnable implements Runnable {
      * their upload has not been started.
      */
     void closeFile() {
-        if (tusUpload instanceof TusFileUpload) {
+        if (assembly.removeFileUpload(tusUpload) || tusUpload instanceof TusFileUpload) {
             closeInput();
         }
     }
