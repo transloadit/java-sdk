@@ -1,6 +1,7 @@
 package com.transloadit.sdk;
 
 import com.transloadit.sdk.exceptions.LocalOperationException;
+import com.transloadit.sdk.exceptions.RequestException;
 import io.tus.java.client.ProtocolException;
 import io.tus.java.client.TusURLStore;
 import io.tus.java.client.TusUpload;
@@ -29,7 +30,9 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -70,6 +73,8 @@ public class UploadRetryTest {
     private boolean invertContent;
     private int declaredSize;
     private boolean abortWhileOpening;
+    private boolean abortDuringUpload;
+    private Runnable beforeAbort = () -> { };
     private Runnable afterAbort = () -> { };
     private CyclicBarrier failures;
     private int pauseAfter = PAUSE_AFTER;
@@ -95,10 +100,20 @@ public class UploadRetryTest {
                 }
                 openedUploads.add(upload);
                 if (abortWhileOpening) {
+                    beforeAbort.run();
                     assembly.abortUploads();
                     afterAbort.run();
                 }
                 return upload;
+            }
+
+            @Override
+            protected synchronized void updateUploadProgress(long uploadedBytes) {
+                super.updateUploadProgress(uploadedBytes);
+                if (abortDuringUpload) {
+                    beforeAbort.run();
+                    abortUploads();
+                }
             }
 
             @Override
@@ -849,6 +864,123 @@ public class UploadRetryTest {
     }
 
     /**
+     * If files are missing because of an abort during the upload, save() stops waiting.
+     * @throws Exception if the test fails
+     */
+    @Test
+    @Timeout(20)
+    public void saveStopsWaitingAfterAbort() throws Exception {
+        abortDuringUpload = true;
+        assembly.assemblyListener = null;
+        assembly.shouldWaitForCompletion = true;
+        assembly.addFile(createFile(), "field");
+
+        Assertions.assertFalse(assembly.save(true).isFinished());
+        Assertions.assertTrue(server.uploads.get(0).getBytes().length < SIZE);
+    }
+
+    /**
+     * If files are missing because of an abort, the connection for events is closed without another error.
+     * @param isEarly whether the uploads are aborted before they start
+     * @throws Exception if the test fails
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void abortClosesUpdateStream(boolean isEarly) throws Exception {
+        server.finishUpdates = new CountDownLatch(1);
+        abortDuringUpload = !isEarly;
+        abortWhileOpening = isEarly;
+        // Aborts only while the connection is open.
+        beforeAbort = () -> awaitUnchecked(() -> server.openUpdateStreams.get() == 1);
+        assembly.shouldWaitForCompletion = true;
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        await(() -> errors.size() == 1 && server.openUpdateStreams.get() == 0);
+        // It does not connect again.
+        Thread.sleep(1500);
+        Assertions.assertEquals(0, server.openUpdateStreams.get());
+        Assertions.assertEquals(1, server.clientHeaders.stream().filter(h -> h.startsWith("updates")).count());
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+        Mockito.verify(listener, Mockito.never()).onAssemblyFinished(Mockito.any());
+    }
+
+    /**
+     * If an upload fails, a save() which waits for the Assembly throws the error.
+     * @throws Exception if the test fails
+     */
+    @Test
+    @Timeout(20)
+    public void waitingSaveThrowsUploadError() throws Exception {
+        setStoredAddress(new URL(server.getUrl() + "/files/0"));
+        server.offsetFailures.add(403);
+        assembly.assemblyListener = null;
+        assembly.shouldWaitForCompletion = true;
+        assembly.addFile(createFile(), "field");
+
+        RequestException failure = Assertions.assertThrows(RequestException.class, () -> assembly.save(true));
+        Assertions.assertTrue(failure.getCause() instanceof ProtocolException, failure.toString());
+    }
+
+    /**
+     * If an upload fails, the connection for events is closed, and the listener gets one error.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void uploadErrorClosesUpdateStream() throws Exception {
+        server.finishUpdates = new CountDownLatch(1);
+        setStoredAddress(new URL(server.getUrl() + "/files/0"));
+        server.offsetFailures.add(403);
+        server.beforeOffset = () -> awaitUnchecked(() -> server.openUpdateStreams.get() == 1);
+        assembly.shouldWaitForCompletion = true;
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        await(() -> errors.size() == 1 && assembly.threadList.isEmpty());
+        Thread.sleep(1500);
+        Assertions.assertEquals(0, server.openUpdateStreams.get());
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+    }
+
+    /**
+     * An abort ends the thread for events, even if it is just waiting to connect again.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void abortEndsReconnecting() throws Exception {
+        server.refuseUpdates = true;
+        abortDuringUpload = true;
+        beforeAbort = () -> awaitUnchecked(() -> server.clientHeaders.stream()
+                .filter(h -> h.startsWith("updates")).count() >= 2);
+        Set<Thread> before = Thread.getAllStackTraces().keySet();
+        assembly.shouldWaitForCompletion = true;
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        await(() -> errors.size() == 1);
+        await(() -> Thread.getAllStackTraces().entrySet().stream().noneMatch(entry -> !before.contains(entry.getKey())
+                && Arrays.stream(entry.getValue()).anyMatch(e -> e.getClassName().endsWith("EventsourceRunnable"))));
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+    }
+
+    /**
+     * An abort after all files were uploaded does not end the events of the Assembly.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void abortAfterUploadsKeepsUpdateStream() throws Exception {
+        server.finishUpdates = new CountDownLatch(1);
+        assembly.shouldWaitForCompletion = true;
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+        await(() -> server.openUpdateStreams.get() == 1 && assembly.threadList.isEmpty());
+
+        assembly.abortUploads();
+        server.finishUpdates.countDown();
+        Mockito.verify(listener, Mockito.timeout(10000)).onAssemblyFinished(Mockito.any());
+    }
+
+    /**
      * An early abort also closes the file of an upload which a subclass has created.
      * @throws Exception if the test fails
      */
@@ -1417,6 +1549,14 @@ public class UploadRetryTest {
         Assertions.assertNull(error.get());
         Assertions.assertEquals(1, server.uploads.size());
         Assertions.assertArrayEquals(content, server.uploads.get(0).getBytes());
+    }
+
+    private static void awaitUnchecked(BooleanSupplier condition) {
+        try {
+            await(condition);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static void await(BooleanSupplier condition) throws InterruptedException {

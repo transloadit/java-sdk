@@ -31,6 +31,7 @@ class EventsourceRunnable implements Runnable {
     protected Transloadit transloadit;
     protected boolean stopRequested;
     protected boolean assemblyFinishedNotified;
+    private volatile boolean isAborted = false;
 
     /**
      * Constructor for {@link EventsourceRunnable}. It creates a new {@link EventSource} instance, wrapped in a
@@ -52,7 +53,8 @@ class EventsourceRunnable implements Runnable {
         this.response = response;
         this.assemblyListener = assemblyListener;
 
-        EventSource.Builder builder = new EventSource.Builder(connectStrategy).retryDelayStrategy(retryStrategy).errorStrategy(errorStrategy);
+        EventSource.Builder builder = new EventSource.Builder(connectStrategy).retryDelayStrategy(retryStrategy)
+                .errorStrategy(endOnAbort(errorStrategy));
         if (printDebug) {
             builder.logger(LDLogger.withAdapter(Logs.toConsole(), "SSELogger"));
         }
@@ -70,19 +72,26 @@ class EventsourceRunnable implements Runnable {
         this.stopRequested = false;
         this.assemblyFinishedNotified = false;
         try {
-            eventSource.start();
+            if (!isAborted) {
+                eventSource.start();
+            }
         } catch (StreamException e) {
-            assemblyListener.onError(e);
+            if (!isAborted) {
+                assemblyListener.onError(e);
+            }
             stopRequested = true;
         }
 
-        while (!stopRequested) {
+        while (!stopRequested && !isAborted) {
             boolean processedEvent = false;
             Iterable<StreamEvent> events = eventSource.anyEvents();
             Iterator<StreamEvent> eventIterator = events.iterator();
-            while (eventIterator.hasNext()) {
+            while (!isAborted && eventIterator.hasNext()) {
                 processedEvent = true;
                 StreamEvent streamEvent = eventIterator.next();
+                if (isAborted) {
+                    break;
+                }
                 if (streamEvent instanceof MessageEvent) {
                     handleMessageEvent((MessageEvent) streamEvent);
                 } else if (streamEvent instanceof CommentEvent) {
@@ -135,9 +144,14 @@ class EventsourceRunnable implements Runnable {
                     if (!assemblyFinishedNotified) {
                         assemblyFinishedNotified = true;
                         try {
-                            assemblyListener.onAssemblyFinished(transloadit.getAssemblyByUrl(response.getSslUrl()));
+                            AssemblyResponse finished = transloadit.getAssemblyByUrl(response.getSslUrl());
+                            if (!isAborted) {
+                                assemblyListener.onAssemblyFinished(finished);
+                            }
                         } catch (RequestException  | LocalOperationException e) {
-                            assemblyListener.onError(e);
+                            if (!isAborted) {
+                                assemblyListener.onError(e);
+                            }
                         }
                     }
                     stopRequested = true;
@@ -208,6 +222,32 @@ class EventsourceRunnable implements Runnable {
         // String data = faultEvent.toString();
         // System.out.printf("Fault: %s\n", data);
         // System.out.println("Starting Over");
+    }
+
+    /**
+     * Keeps the {@link EventSource} from connecting again after an abort. Otherwise it would retry without a pause,
+     * because a closed connection is also an error for it.
+     */
+    private ErrorStrategy endOnAbort(final ErrorStrategy strategy) {
+        return new ErrorStrategy() {
+            @Override
+            public Result apply(StreamException exception) {
+                if (isAborted) {
+                    return new Result(Action.THROW, null);
+                }
+                Result result = strategy.apply(exception);
+                return new Result(result.getAction(),
+                        endOnAbort(result.getNext() == null ? strategy : result.getNext()));
+            }
+        };
+    }
+
+    /**
+     * Closes the connection from another thread. The listener is not told about it and gets no more events.
+     */
+    void abort() {
+        isAborted = true;
+        shutdownEventSource();
     }
 
     private void shutdownEventSource() {

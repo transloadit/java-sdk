@@ -39,6 +39,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * This class represents a new assembly being created.
@@ -61,7 +62,7 @@ public class Assembly extends OptionsBuilder {
     private ThreadPoolExecutor executor;
 
     private long uploadSize;
-    private long uploadedBytes;
+    private volatile long uploadedBytes;
     // Fingerprints of the uploads started last, and those of these uploads which are not complete yet.
     private Set<String> fingerprints = new HashSet<String>();
     private Set<TusUpload> incompleteUploads = new HashSet<TusUpload>();
@@ -75,7 +76,11 @@ public class Assembly extends OptionsBuilder {
     // Guards the start of the uploads, so that an abort happens either before all of them or after all of them.
     private final Object startLock = new Object();
     // The save() which has not started its uploads yet, or null.
-    private PendingSave pendingSave;
+    private SaveState pendingSave;
+    // The save() whose uploads were started last, or null.
+    private volatile SaveState startedSave;
+    // Guards fingerprints and incompleteUploads. It is never held while calling code of the customer.
+    private final Object completionLock = new Object();
     protected int uploadChunkSize = 0;
 
     /**
@@ -281,7 +286,7 @@ public class Assembly extends OptionsBuilder {
         }
         // only do tus uploads if files will be uploaded
         if (isResumable && getNumberOfFiles() > 0) {
-            PendingSave save = new PendingSave();
+            SaveState save = new SaveState();
             synchronized (startLock) {
                 pendingSave = save;
             }
@@ -295,6 +300,7 @@ public class Assembly extends OptionsBuilder {
             return shouldWaitWithoutSSE() && !save.isAborted ? waitTillComplete(response) : response;
         }
 
+        startedSave = null;
         AssemblyResponse response = new AssemblyResponse(
                 createRequest().post(obtainUploadUrlSuffix(), options, null, files, fileStreams));
         if (shouldWaitWithSSE() && !response.isFinished()) {
@@ -312,7 +318,7 @@ public class Assembly extends OptionsBuilder {
         return request;
     }
 
-    private AssemblyResponse createAssemblyAndUpload(PendingSave save) throws RequestException, LocalOperationException {
+    private AssemblyResponse createAssemblyAndUpload(SaveState save) throws RequestException, LocalOperationException {
         Request request = createRequest();
         Map<String, String> tusOptions = new HashMap<String, String>();
         tusOptions.put("tus_num_expected_upload_files", Integer.toString(getNumberOfFiles()));
@@ -330,7 +336,7 @@ public class Assembly extends OptionsBuilder {
         }
 
         if (shouldWaitWithSSE()) {
-            listenToServerSentEvents(response);
+            save.eventsource = listenToServerSentEvents(response);
         }
 
         try {
@@ -348,7 +354,7 @@ public class Assembly extends OptionsBuilder {
      * an error, their files are closed, and a later save() does not start them. An abort is reported only after that,
      * so that the listener can save the Assembly again.
      */
-    private void finishPreparation(PendingSave save, boolean isFailed) {
+    private void finishPreparation(SaveState save, boolean isFailed) {
         synchronized (startLock) {
             // If an upload fails at once, its listener may already have started another save().
             if (pendingSave == save) {
@@ -364,6 +370,7 @@ public class Assembly extends OptionsBuilder {
                 new TusUploadRunnable(tusClient, upload, uploadChunkSize, this).closeFile();
             }
             uploads.clear();
+            save.stopWaiting();
         }
         if (save.isAborted) {
             if (assemblyListener != null) {
@@ -603,10 +610,18 @@ public class Assembly extends OptionsBuilder {
         } else {
             runnableAssemblyListener = getAssemblyListener();
         }
+        synchronized (startLock) {
+            if (pendingSave != null && pendingSave.isAborted) {
+                // Cleaned up and reported at the end of save().
+                return;
+            }
+        }
         uploadSize = getUploadSize();
         synchronized (this) {
             uploadedBytes = 0;
             isErrorReported.set(false);
+        }
+        synchronized (completionLock) {
             fingerprints = new HashSet<String>();
             for (TusUpload upload : uploads) {
                 fingerprints.add(upload.getFingerprint());
@@ -618,6 +633,7 @@ public class Assembly extends OptionsBuilder {
                 // Cleaned up and reported at the end of save().
                 return;
             }
+            startedSave = pendingSave;
             pendingSave = null;
             executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(maxParallelUploads);
             while (!uploads.isEmpty()) {
@@ -686,7 +702,7 @@ public class Assembly extends OptionsBuilder {
      *
      * @param response         {@link AssemblyResponse}
      */
-    private void listenToServerSentEvents(AssemblyResponse response) throws LocalOperationException {
+    private EventsourceRunnable listenToServerSentEvents(AssemblyResponse response) throws LocalOperationException {
         final URI sseUpdateStreamUrl = URI.create(response.getUpdateStreamUrl());
         final ConnectStrategy connectStrategy = ConnectStrategy.http(sseUpdateStreamUrl)
                 .header("Transloadit-Client", transloadit.getVersionInfo())
@@ -699,6 +715,7 @@ public class Assembly extends OptionsBuilder {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         executor.execute(eventsourceRunnable);
         executor.shutdown();
+        return eventsourceRunnable;
     }
 
     /**
@@ -713,16 +730,34 @@ public class Assembly extends OptionsBuilder {
      */
     protected AssemblyResponse waitTillComplete(AssemblyResponse response)
             throws LocalOperationException, RequestException {
+        SaveState save = startedSave;
         try {
             // wait for assembly to finish executing.
-            while (!response.isFinished()) {
+            while (!response.isFinished() && (save == null || !save.isMissingFiles)) {
                 Thread.sleep(1000);
-                response = transloadit.getAssemblyByUrl(response.getSslUrl());
+                if (save != null && save.isMissingFiles) {
+                    break;
+                }
+                try {
+                    response = transloadit.getAssemblyByUrl(response.getSslUrl());
+                } catch (RequestException e) {
+                    // Once files are missing, the reason for that matters more.
+                    if (save == null || !save.isMissingFiles) {
+                        throw e;
+                    }
+                }
             }
         } catch (InterruptedException e) {
             throw new LocalOperationException(e);
         }
 
+        Exception failure = save == null || response.isFinished() ? null : save.failure.get();
+        if (failure instanceof RequestException) {
+            throw (RequestException) failure;
+        }
+        if (failure instanceof LocalOperationException) {
+            throw (LocalOperationException) failure;
+        }
         return response;
     }
 
@@ -842,7 +877,9 @@ public class Assembly extends OptionsBuilder {
      * This Method is used to abort all parallel File uploads.
      * It informs the current {@link AssemblyListener} about the abortion.
      * If {@link #save(boolean)} is still creating the Assembly, its uploads are not started. The Assembly itself is
-     * not cancelled. Without resumable uploads, the files are sent while creating the Assembly, and cannot be aborted.
+     * not cancelled. If files are missing because of the abort, the SDK stops waiting for the Assembly and closes the
+     * connection for its events.
+     * Without resumable uploads, the files are sent while creating the Assembly, and cannot be aborted.
      */
     public void abortUploads() {
         boolean isPending;
@@ -873,12 +910,30 @@ public class Assembly extends OptionsBuilder {
     protected void abortUploads(Exception e) {
         ThreadPoolExecutor startedExecutor;
         List<TusUploadRunnable> startedUploads;
+        SaveState save;
         synchronized (startLock) {
+            save = startedSave;
             startedExecutor = executor;
             startedUploads = copyThreadList();
         }
         stopUploads(startedExecutor, startedUploads);
+        if (save != null && isMissingFiles(save)) {
+            save.stopWaiting();
+        }
         reportError(e);
+    }
+
+    /**
+     * Checks whether files of an aborted {@link #save(boolean)} never arrive, so that its Assembly cannot finish.
+     */
+    private boolean isMissingFiles(SaveState save) {
+        synchronized (completionLock) {
+            if (incompleteUploads.isEmpty()) {
+                return false;
+            }
+        }
+        // All files may have arrived, if everything was sent and only the last response is missing.
+        return save.failure.get() != null || uploadedBytes < uploadSize;
     }
 
     /**
@@ -896,6 +951,13 @@ public class Assembly extends OptionsBuilder {
         for (Runnable queued : startedExecutor.shutdownNow()) {
             ((TusUploadRunnable) queued).closeFile();
             removeThreadFromList((TusUploadRunnable) queued);
+        }
+    }
+
+    private void setFailure(Exception failure) {
+        SaveState save = startedSave;
+        if (save != null) {
+            save.failure.compareAndSet(null, failure);
         }
     }
 
@@ -954,10 +1016,16 @@ public class Assembly extends OptionsBuilder {
      *
      * @param upload the upload which is complete now
      */
-    synchronized void uploadCompleted(TusUpload upload) {
-        if (incompleteUploads.remove(upload) && incompleteUploads.isEmpty()
-                && tusClient.resumingEnabled()) {
-            for (String fingerprint : fingerprints) {
+    void uploadCompleted(TusUpload upload) {
+        Set<String> completeFingerprints;
+        synchronized (completionLock) {
+            if (!incompleteUploads.remove(upload) || !incompleteUploads.isEmpty()) {
+                return;
+            }
+            completeFingerprints = fingerprints;
+        }
+        if (tusClient.resumingEnabled()) {
+            for (String fingerprint : completeFingerprints) {
                 tusURLStore.remove(fingerprint);
             }
         }
@@ -983,7 +1051,9 @@ public class Assembly extends OptionsBuilder {
      * @param e {@link LocalOperationException}
      */
     protected void threadThrowsLocalOperationException(String s, Exception e) {
-        this.threadExceptions.put(s, new LocalOperationException(e));
+        LocalOperationException failure = new LocalOperationException(e);
+        this.threadExceptions.put(s, failure);
+        setFailure(failure);
         abortUploads(e);
     }
 
@@ -997,7 +1067,9 @@ public class Assembly extends OptionsBuilder {
      * @param e {@link RequestException}
      */
     protected void threadThrowsRequestException(String s, Exception e) {
-        this.threadExceptions.put(s, new RequestException(e));
+        RequestException failure = new RequestException(e);
+        this.threadExceptions.put(s, failure);
+        setFailure(failure);
         abortUploads(e);
     }
 
@@ -1049,9 +1121,25 @@ public class Assembly extends OptionsBuilder {
     }
 
     /**
-     * A {@link #save(boolean)} which has not started its uploads yet.
+     * State of one {@link #save(boolean)} with resumable uploads.
      */
-    private static class PendingSave {
+    private static class SaveState {
+        // The uploads were aborted before they started.
         private volatile boolean isAborted = false;
+        // Files never arrive, so that the Assembly cannot finish.
+        private volatile boolean isMissingFiles = false;
+        // The error which has ended the uploads, or null.
+        private final AtomicReference<Exception> failure = new AtomicReference<Exception>();
+        private volatile EventsourceRunnable eventsource;
+
+        /**
+         * Stops waiting for an Assembly whose files never arrive. The server would only report a timeout much later.
+         */
+        void stopWaiting() {
+            isMissingFiles = true;
+            if (eventsource != null) {
+                eventsource.abort();
+            }
+        }
     }
 }
