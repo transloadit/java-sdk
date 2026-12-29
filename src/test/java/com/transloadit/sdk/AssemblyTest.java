@@ -14,12 +14,16 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockserver.client.MockServerClient;
 import org.mockserver.junit.jupiter.MockServerExtension;
 import org.mockserver.junit.jupiter.MockServerSettings;
 import org.mockserver.matchers.Times;
 import org.mockserver.model.HttpResponse;
+import org.mockserver.verify.VerificationTimes;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -480,17 +484,19 @@ public class AssemblyTest extends MockHttpService {
 
     /**
      * Test retry functionality in case of hitting the servers RATE_LIMIT
-     * Test passes if two retries are taking place after sending the RATE_LIMIT_REACHED status code 413 gets send to the
-     * client.
+     * Test passes if two retries are taking place after sending RATE_LIMIT_REACHED to the client.
+     * @param status the status code, which was 413 in older versions of the API
      * @throws Exception if Test resources are missing or the request cannot be built.
      */
-    @Test
-    public void testRetryRateLimit() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {413, 429})
+    public void testRetryRateLimit(int status) throws Exception {
         int retries = 2;
         // let it retry twice
         mockServerClient.when(request()
                 .withPath("/assemblies").withMethod("POST"), Times.exactly(retries))
-                .respond(HttpResponse.response().withStatusCode(413).withBody(getJson("rate_limit_reached.json")));
+                .respond(HttpResponse.response().withStatusCode(status)
+                        .withBody(getJson("rate_limit_reached.json")));
 
         // let it pass
         mockServerClient.when(request()
@@ -503,6 +509,36 @@ public class AssemblyTest extends MockHttpService {
         Assertions.assertEquals("ASSEMBLY_EXECUTING", savedAssembly.json().get("ok"));
     }
 
+    /**
+     * An input stream is used up by the first request, so a retry would send an empty file.
+     * @throws Exception if Test resources are missing or the request cannot be built.
+     */
+    @Test
+    public void rateLimitDoesNotRepeatInputStream() throws Exception {
+        mockServerClient.when(request().withPath("/assemblies").withMethod("POST"))
+                .respond(HttpResponse.response().withStatusCode(429).withBody(getJson("rate_limit_reached.json")));
+
+        assembly.addFile(new ByteArrayInputStream(new byte[] {1}), "file_name");
+        AssemblyResponse savedAssembly = assembly.save(false);
+
+        Assertions.assertEquals("RATE_LIMIT_REACHED", savedAssembly.json().get("error"));
+        mockServerClient.verify(request().withPath("/assemblies"), VerificationTimes.exactly(1));
+    }
+
+    /**
+     * A server also uses 413 for requests which are too large, and its answer may not be JSON. This is not repeated.
+     * @throws Exception if the request cannot be built.
+     */
+    @Test
+    public void otherErrorsAreNotRepeated() throws Exception {
+        mockServerClient.when(request().withPath("/too-large"))
+                .respond(HttpResponse.response().withStatusCode(413).withBody("<html>Too large</html>"));
+
+        okhttp3.Response response = new Request(transloadit).post("/too-large", new HashMap<String, Object>());
+
+        Assertions.assertEquals("<html>Too large</html>", response.body().string());
+        mockServerClient.verify(request().withPath("/too-large"), VerificationTimes.exactly(1));
+    }
 
     /**
      * Tests the functionality of {@link Assembly#getClientSideGeneratedAssemblyID()}.

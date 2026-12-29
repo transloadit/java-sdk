@@ -258,7 +258,10 @@ public class Transloadit {
     /**
      * Adjusts number of retry attempts that should be taken if a "RATE_LIMIT_REACHED" error appears
      * during assembly processing.
-     * Default value for every Transloadit instance is 3 retries.
+     * Default value for every Transloadit instance is 3 retries. The calling thread waits before each of them, for as
+     * long as the API asks for. This is often up to a minute.
+     * Assemblies which send an {@link java.io.InputStream} with the first request, i.e. without resumable uploads, are
+     * not retried, because the stream can't be read again.
      * @param retryAttemptsRateLimit number of retry attempts
      * @throws LocalOperationException if provided number is negative
      */

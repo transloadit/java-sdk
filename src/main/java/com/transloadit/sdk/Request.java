@@ -13,6 +13,7 @@ import org.jetbrains.annotations.Nullable;
 import org.joda.time.Instant;
 import org.joda.time.format.DateTimeFormat;
 import org.joda.time.format.DateTimeFormatter;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import javax.crypto.KeyGenerator;
@@ -46,6 +47,9 @@ public class Request {
      */
     private static final String PATH_SEGMENT_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
             + "-._~!$&'()*+,;=:@";
+    private static final long MAX_ERROR_BYTES = 1024 * 1024;
+    // Longer waits than the API really asks for are replaced by the default.
+    private static final double MAX_RETRY_IN_SECONDS = 3600;
     private Transloadit transloadit;
     private OkHttpClient httpClient = new OkHttpClient();
     private int retryAttemptsRateLimitLeft;
@@ -154,10 +158,11 @@ public class Request {
 
         try {
             Response response = httpClient.newCall(request).execute();
-            // Intercept Rate Limit Errors
-                if (response.code() == 413 && retryAttemptsRateLimitLeft > 0) {
-                    return retryRateLimit(response, url, params, extraData, files, fileStreams);
-                }
+            // An input stream has already been read and can't be sent again.
+            boolean canRepeat = fileStreams == null || fileStreams.isEmpty();
+            if (retryAttemptsRateLimitLeft > 0 && canRepeat && isRateLimited(response)) {
+                return retryRateLimit(response, url, params, extraData, files, fileStreams);
+            }
 
             return response;
         } catch (IOException e) {
@@ -482,6 +487,28 @@ public class Request {
     }
 
     /**
+     * Checks whether the API has refused a request because of its rate limit. The body can still be read afterwards.
+     * @param response response of the API
+     * @return true / false
+     * @throws IOException if the body cannot be read
+     */
+    private static boolean isRateLimited(Response response) throws IOException {
+        // Older versions of the API used 413. Other servers use it for requests which are too large.
+        if (response.code() != 429 && response.code() != 413) {
+            return false;
+        }
+        try {
+            return "RATE_LIMIT_REACHED".equals(
+                    new JSONObject(response.peekBody(MAX_ERROR_BYTES).string()).optString("error"));
+        } catch (JSONException e) {
+            return false;
+        } catch (IOException e) {
+            response.close();
+            throw e;
+        }
+    }
+
+    /**
      * Helper method, which performs a retryRateLimit action if a POST request has hit the servers rate limit.
      * All parameters of the failed POST request should be provided to this method.
      * @param response response to retryRateLimit
@@ -503,12 +530,11 @@ public class Request {
         JSONObject json = new JSONObject(response.body().string());
 
         // Use server provided retryRateLimit time if available
-        if (json.has("info") && json.getJSONObject("info").has("retryIn")) {
-            String retryIn = json.getJSONObject("info").get("retryIn").toString();
-            if (!retryIn.isEmpty()) {
-                int randInt = new Random().nextInt(1000);
-                timeToWait = Long.parseLong(retryIn) * 1000 + randInt;
-            }
+        JSONObject info = json.optJSONObject("info");
+        double retryIn = info == null ? Double.NaN : info.optDouble("retryIn");
+        if (retryIn >= 0 && retryIn <= MAX_RETRY_IN_SECONDS) {
+            // The API rounds to whole seconds, so that the time can be up to half a second too short.
+            timeToWait = Math.round(retryIn * 1000) + 500 + new Random().nextInt(1000);
         }
         try {
             Thread.sleep(timeToWait);
