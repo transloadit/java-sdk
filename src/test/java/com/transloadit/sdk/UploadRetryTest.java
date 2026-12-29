@@ -1,5 +1,6 @@
 package com.transloadit.sdk;
 
+import com.transloadit.sdk.exceptions.LocalOperationException;
 import io.tus.java.client.ProtocolException;
 import io.tus.java.client.TusURLStore;
 import io.tus.java.client.TusUpload;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
@@ -67,6 +69,7 @@ public class UploadRetryTest {
     private boolean returnPlainUpload;
     private boolean invertContent;
     private int declaredSize;
+    private boolean abortWhileOpening;
     private CyclicBarrier failures;
     private int pauseAfter = PAUSE_AFTER;
     private final AtomicReference<Thread> uploadThread = new AtomicReference<Thread>();
@@ -90,6 +93,9 @@ public class UploadRetryTest {
                     upload.setSize(declaredSize);
                 }
                 openedUploads.add(upload);
+                if (abortWhileOpening) {
+                    assembly.abortUploads();
+                }
                 return upload;
             }
 
@@ -729,6 +735,201 @@ public class UploadRetryTest {
     }
 
     /**
+     * An abort before the uploads have started keeps them from starting, and the Assembly can be saved again.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void abortBeforeUploadsStart() throws Exception {
+        abortWhileOpening = true;
+        assembly.addFile(createFile(), "field");
+        assembly.addFile(createFile(), "field2");
+        assembly.save(true);
+
+        Assertions.assertTrue(assembly.threadList.isEmpty());
+        Assertions.assertTrue(server.uploads.isEmpty());
+        assertFilesClosed();
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+        Assertions.assertEquals("Uploads aborted", errors.get(0).getMessage());
+
+        // The listener is known now, but hears about the next abort only once as well.
+        assembly.save(true);
+        Assertions.assertTrue(server.uploads.isEmpty());
+        Assertions.assertEquals(2, errors.size(), errors.toString());
+
+        abortWhileOpening = false;
+        assembly.save(true);
+        await(() -> server.uploads.size() == 2 && assembly.threadList.isEmpty());
+        Assertions.assertEquals(2, errors.size(), errors.toString());
+    }
+
+    /**
+     * A subclass can keep the prepared uploads and start them later.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void saveKeepsUploadsOfSubclass() throws Exception {
+        assembly = new Assembly(new Transloadit("KEY", "SECRET", server.getUrl())) {
+            @Override
+            protected void uploadTusFiles() {
+                // Started later.
+            }
+        };
+        assembly.addFile(new ByteArrayInputStream(content), "field");
+        assembly.save(true);
+
+        Assertions.assertEquals(1, assembly.uploads.size());
+    }
+
+    /**
+     * An abort is also reported if a subclass starts the uploads in its own way.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void abortInOverriddenUploadIsReported() throws Exception {
+        assembly = new Assembly(new Transloadit("KEY", "SECRET", server.getUrl())) {
+            @Override
+            protected void uploadTusFiles() {
+                abortUploads();
+            }
+        };
+        assembly.setRunnableAssemblyListener(listener);
+        assembly.addFile(new ByteArrayInputStream(content), "field");
+        assembly.save(true);
+
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+        Assertions.assertEquals("Uploads aborted", errors.get(0).getMessage());
+        Assertions.assertTrue(assembly.uploads.isEmpty());
+    }
+
+    /**
+     * An aborted Assembly never gets its files, so save() does not wait for it.
+     * @throws Exception if the test fails
+     */
+    @Test
+    @Timeout(20)
+    public void saveDoesNotWaitAfterEarlyAbort() throws Exception {
+        abortWhileOpening = true;
+        assembly.assemblyListener = null;
+        assembly.shouldWaitForCompletion = true;
+        assembly.addFile(createFile(), "field");
+
+        Assertions.assertNotNull(assembly.save(true));
+        Assertions.assertTrue(server.uploads.isEmpty());
+    }
+
+    /**
+     * An early abort also closes the file of an upload which a subclass has created.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void earlyAbortClosesPlainUpload() throws Exception {
+        returnPlainUpload = true;
+        abortWhileOpening = true;
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        assertFilesClosed();
+    }
+
+    /**
+     * Uploads prepared by a failed save() are closed and not started by the next one. An abort is still reported.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void failedSaveLeavesNoUploads() throws Exception {
+        abortWhileOpening = true;
+        assembly.addFile(createFile(), "a");
+        assembly.addFile(new File("does-not-exist"), "b");
+
+        Assertions.assertThrows(LocalOperationException.class, () -> assembly.save(true));
+        Assertions.assertTrue(assembly.uploads.isEmpty());
+        assertFilesClosed();
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+
+        // Errors which are not declared are cleaned up as well.
+        abortWhileOpening = false;
+        assembly.addFile(createFile(), "b");
+        assembly.setMaxParallelUploads(0);
+        Assertions.assertThrows(IllegalArgumentException.class, () -> assembly.save(true));
+        Assertions.assertTrue(assembly.uploads.isEmpty());
+        assertFilesClosed();
+        assembly.setMaxParallelUploads(1);
+
+        assembly.removeFile("a");
+        assembly.addFile(createFile(), "b");
+        error.set(null);
+        assembly.save(true);
+        assertUploadCompletes();
+    }
+
+    /**
+     * A listener can save the Assembly again when it hears about an early abort.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void listenerCanSaveAgainAfterEarlyAbort() throws Exception {
+        abortWhileOpening = true;
+        Mockito.doAnswer(invocation -> {
+            errors.add(invocation.getArgument(0));
+            if (abortWhileOpening) {
+                abortWhileOpening = false;
+                assembly.save(true);
+            }
+            return null;
+        }).when(listener).onError(Mockito.any());
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        await(() -> server.uploads.size() == 1 && assembly.threadList.isEmpty());
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+    }
+
+    /**
+     * An abort before save() does not affect the uploads of a later save().
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void abortBeforeSaveHasNoEffect() throws Exception {
+        assembly.abortUploads();
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+
+        assertUploadCompletes();
+    }
+
+    /**
+     * An abort while the uploads are being started does not make save() fail and leaves no upload behind.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void abortWhileUploadsStart() throws Exception {
+        for (int i = 0; i < 50; i++) {
+            assembly.addFile(createFile(), "field" + i);
+        }
+        AtomicBoolean isSaved = new AtomicBoolean();
+        Thread aborter = new Thread(() -> {
+            boolean isStarted = false;
+            while (!isSaved.get() && !isStarted) {
+                synchronized (assembly.threadList) {
+                    isStarted = !assembly.threadList.isEmpty();
+                }
+            }
+            assembly.abortUploads();
+        });
+        aborter.start();
+        try {
+            assembly.save(true);
+        } finally {
+            isSaved.set(true);
+            aborter.join();
+        }
+
+        await(assembly.threadList::isEmpty);
+        awaitFilesClosed();
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+    }
+
+    /**
      * An abort also ends uploads if a callback clears the interrupt flag of the upload thread.
      * @param whilePaused whether the upload is aborted by the callback for a pause
      * @throws Exception if the test fails
@@ -979,6 +1180,25 @@ public class UploadRetryTest {
     }
 
     /**
+     * A waiting upload is not started any more, if the thread of an aborted upload takes it from the queue.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void abortedUploadIsNotStarted() throws Exception {
+        assembly.setRunnableAssemblyListener(listener);
+        assembly.addFile(createFile(), "field");
+        assembly.processTusFiles(server.getUrl() + "/assemblies/1", server.getUrl() + "/files");
+        TusUploadRunnable upload = new TusUploadRunnable(assembly.tusClient, assembly.uploads.get(0), 0, assembly);
+
+        upload.setAborted();
+        upload.run();
+
+        Assertions.assertTrue(server.uploads.isEmpty());
+        assertFilesClosed();
+        Assertions.assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    /**
      * Aborting closes the files of running, paused and waiting uploads.
      * @throws Exception if the test fails
      */
@@ -993,7 +1213,7 @@ public class UploadRetryTest {
 
         TusUploadRunnable queued = assembly.threadList.get(1);
         assembly.abortUploads();
-        Assertions.assertFalse(assembly.threadList.contains(queued));
+        await(() -> !assembly.threadList.contains(queued));
         Assertions.assertEquals(2, openedUploads.size());
         awaitFilesClosed();
     }

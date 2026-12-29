@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -69,6 +70,12 @@ public class Assembly extends OptionsBuilder {
             Collections.newSetFromMap(new IdentityHashMap<InputStream, Boolean>()));
     // Whether the listener was already told about an error or abort of the uploads started last.
     private final AtomicBoolean isErrorReported = new AtomicBoolean();
+    // Uploads whose input was opened by the SDK or a subclass, and not by the customer.
+    private final Set<TusUpload> fileUploads = Collections.newSetFromMap(new ConcurrentHashMap<TusUpload, Boolean>());
+    // Guards the start of the uploads, so that an abort happens either before all of them or after all of them.
+    private final Object startLock = new Object();
+    // The save() which has not started its uploads yet, or null.
+    private PendingSave pendingSave;
     protected int uploadChunkSize = 0;
 
     /**
@@ -272,44 +279,97 @@ public class Assembly extends OptionsBuilder {
                         + "earlier upload. Replace it with addFile() before saving the Assembly again.");
             }
         }
+        // only do tus uploads if files will be uploaded
+        if (isResumable && getNumberOfFiles() > 0) {
+            PendingSave save = new PendingSave();
+            synchronized (startLock) {
+                pendingSave = save;
+            }
+            AssemblyResponse response = null;
+            try {
+                response = createAssemblyAndUpload(save);
+            } finally {
+                finishPreparation(save, response == null);
+            }
+            // The files of an aborted Assembly never arrive, so there is nothing to wait for.
+            return shouldWaitWithoutSSE() && !save.isAborted ? waitTillComplete(response) : response;
+        }
+
+        AssemblyResponse response = new AssemblyResponse(
+                createRequest().post(obtainUploadUrlSuffix(), options, null, files, fileStreams));
+        if (shouldWaitWithSSE() && !response.isFinished()) {
+            listenToServerSentEvents(response);
+        }
+
+        return shouldWaitWithoutSSE() ? waitTillComplete(response) : response;
+    }
+
+    private Request createRequest() throws LocalOperationException {
         Request request = new Request(getClient());
         if (!steps.toMap().isEmpty()) {
             options.put("steps", steps.toMap());
         }
+        return request;
+    }
 
-        AssemblyResponse response;
-        // only do tus uploads if files will be uploaded
-        if (isResumable && getNumberOfFiles() > 0) {
-            Map<String, String> tusOptions = new HashMap<String, String>();
-            tusOptions.put("tus_num_expected_upload_files", Integer.toString(getNumberOfFiles()));
+    private AssemblyResponse createAssemblyAndUpload(PendingSave save) throws RequestException, LocalOperationException {
+        Request request = createRequest();
+        Map<String, String> tusOptions = new HashMap<String, String>();
+        tusOptions.put("tus_num_expected_upload_files", Integer.toString(getNumberOfFiles()));
 
-            response = new AssemblyResponse(
-                    request.post(obtainUploadUrlSuffix(), options, tusOptions, null, null), true);
+        AssemblyResponse response = new AssemblyResponse(
+                request.post(obtainUploadUrlSuffix(), options, tusOptions, null, null), true);
 
-            // check if the assembly returned an error
-            if (response.hasError()) {
-                throw new RequestException("Request to Assembly failed: " + response.json().getString("error"));
-            }
-
-            if (shouldWaitWithSSE()) {
-                listenToServerSentEvents(response);
-            }
-
-            try {
-                handleTusUpload(response);
-            } catch (IOException e) {
-                throw new LocalOperationException(e);
-            } catch (ProtocolException e) {
-                throw new RequestException(e);
-            }
-        } else {
-            response = new AssemblyResponse(request.post(obtainUploadUrlSuffix(), options, null, files, fileStreams));
-            if (shouldWaitWithSSE() && !response.isFinished()) {
-                listenToServerSentEvents(response);
-            }
+        // check if the assembly returned an error
+        if (response.hasError()) {
+            throw new RequestException("Request to Assembly failed: " + response.json().getString("error"));
         }
 
-        return shouldWaitWithoutSSE() ? waitTillComplete(response) : response;
+        if (save.isAborted) {
+            return response;
+        }
+
+        if (shouldWaitWithSSE()) {
+            listenToServerSentEvents(response);
+        }
+
+        try {
+            handleTusUpload(response);
+        } catch (IOException e) {
+            throw new LocalOperationException(e);
+        } catch (ProtocolException e) {
+            throw new RequestException(e);
+        }
+        return response;
+    }
+
+    /**
+     * Ends the time in which an abort keeps the uploads from starting. If they have not started, because of an abort or
+     * an error, their files are closed, and a later save() does not start them. An abort is reported only after that,
+     * so that the listener can save the Assembly again.
+     */
+    private void finishPreparation(PendingSave save, boolean isFailed) {
+        if (isFailed || save.isAborted) {
+            for (TusUpload upload : uploads) {
+                new TusUploadRunnable(tusClient, upload, uploadChunkSize, this).closeFile();
+            }
+            uploads.clear();
+        }
+
+        synchronized (startLock) {
+            // If an upload fails at once, its listener may already have started another save().
+            if (pendingSave == save) {
+                pendingSave = null;
+            }
+            if (!save.isAborted) {
+                return;
+            }
+            if (assemblyListener != null) {
+                runnableAssemblyListener = getAssemblyListener();
+            }
+            isErrorReported.set(false);
+        }
+        abortUploads(new LocalOperationException("Uploads aborted"));
     }
 
     /**
@@ -404,6 +464,7 @@ public class Assembly extends OptionsBuilder {
 
     protected void processTusFile(File file, String fieldName, String assemblyUrl) throws IOException {
         TusUpload upload = getTusUploadInstance(file);
+        fileUploads.add(upload);
         // An upload belongs to one field of one Assembly and must not be continued for another one.
         upload.setFingerprint(getFingerprint("file", fieldName, upload.getFingerprint(), file.lastModified(),
                 assemblyUrl));
@@ -550,16 +611,24 @@ public class Assembly extends OptionsBuilder {
             }
             incompleteUploads = new HashSet<TusUpload>(uploads);
         }
-        executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(maxParallelUploads);
-        while (!uploads.isEmpty()) {
-            final TusUpload tusUpload = uploads.remove(0);
-            TusUploadRunnable tusUploadRunnable = new TusUploadRunnable(tusClient, tusUpload, uploadChunkSize, this);
-            synchronized (threadList) {
-                threadList.add(tusUploadRunnable);
+        synchronized (startLock) {
+            if (pendingSave != null && pendingSave.isAborted) {
+                // Cleaned up and reported at the end of save().
+                return;
             }
-            executor.execute(tusUploadRunnable);
+            pendingSave = null;
+            executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(maxParallelUploads);
+            while (!uploads.isEmpty()) {
+                final TusUpload tusUpload = uploads.remove(0);
+                TusUploadRunnable tusUploadRunnable =
+                        new TusUploadRunnable(tusClient, tusUpload, uploadChunkSize, this);
+                synchronized (threadList) {
+                    threadList.add(tusUploadRunnable);
+                }
+                executor.execute(tusUploadRunnable);
+            }
+            executor.shutdown();
         }
-        executor.shutdown();
     }
 
     /**
@@ -770,8 +839,17 @@ public class Assembly extends OptionsBuilder {
     /**
      * This Method is used to abort all parallel File uploads.
      * It informs the current {@link AssemblyListener} about the abortion.
+     * If {@link #save(boolean)} is still creating the Assembly, its uploads are not started. The Assembly itself is
+     * not cancelled.
      */
     public void abortUploads() {
+        synchronized (startLock) {
+            if (pendingSave != null) {
+                // Reported at the end of save(), which also stops uploads of an earlier save().
+                pendingSave.isAborted = true;
+                return;
+            }
+        }
         abortUploads(new LocalOperationException("Uploads aborted"));
     }
 
@@ -782,15 +860,33 @@ public class Assembly extends OptionsBuilder {
      * @param e {@link Exception that lead to the abortion}
      */
     protected void abortUploads(Exception e) {
-        if (executor != null) {
-            for (TusUploadRunnable thread : copyThreadList()) {
-                thread.setAborted();
-            }
-            for (Runnable queued : executor.shutdownNow()) {
-                ((TusUploadRunnable) queued).closeFile();
-                removeThreadFromList((TusUploadRunnable) queued);
-            }
+        stopUploads();
+        reportError(e);
+    }
+
+    private void stopUploads() {
+        ThreadPoolExecutor startedExecutor;
+        List<TusUploadRunnable> startedUploads;
+        // The lock is not held while the uploads are stopped, because they have locks of their own.
+        synchronized (startLock) {
+            startedExecutor = executor;
+            startedUploads = copyThreadList();
         }
+        if (startedExecutor == null) {
+            return;
+        }
+        // The thread of an upload which ends takes the next one from the queue. So the last one is stopped first.
+        Collections.reverse(startedUploads);
+        for (TusUploadRunnable upload : startedUploads) {
+            upload.setAborted();
+        }
+        for (Runnable queued : startedExecutor.shutdownNow()) {
+            ((TusUploadRunnable) queued).closeFile();
+            removeThreadFromList((TusUploadRunnable) queued);
+        }
+    }
+
+    private void reportError(Exception e) {
         // The listener is only set once uploads have been started.
         if (runnableAssemblyListener != null && isErrorReported.compareAndSet(false, true)) {
             runnableAssemblyListener.onError(e);
@@ -806,6 +902,16 @@ public class Assembly extends OptionsBuilder {
         synchronized (threadList) {
             threadList.remove(tusUploadThread);
         }
+    }
+
+    /**
+     * Ends the tracking of an upload, whose input is closed now.
+     *
+     * @param upload the upload
+     * @return whether its input was opened for a file and not given by the customer
+     */
+    boolean removeFileUpload(TusUpload upload) {
+        return fileUploads.remove(upload);
     }
 
     /**
@@ -927,5 +1033,12 @@ public class Assembly extends OptionsBuilder {
         } else {
             return "/assemblies/" + assemblyId;
         }
+    }
+
+    /**
+     * A {@link #save(boolean)} which has not started its uploads yet.
+     */
+    private static class PendingSave {
+        private volatile boolean isAborted = false;
     }
 }
