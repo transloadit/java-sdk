@@ -1,3 +1,13 @@
+### Unreleased
+
+**Fixed**
+
+- If the API reports a rate limit, creating an Assembly waits and tries again, up to three times. The SDK was meant to do this, but it did not recognize the current answer of the API. Assemblies that send an `InputStream` without resumable uploads are not tried again, because the stream can't be read twice.
+
+**Please check in your code**
+
+- `save()` can now take longer, because it waits for as long as the API asks for, often up to a minute per attempt. To get the error at once, call `setRetryAttemptsRateLimit(0)`.
+
 ### 2.4.0 / 2026-12-29
 
 Aborting uploads now works at any time, and the SDK no longer waits for an Assembly that can't finish.
