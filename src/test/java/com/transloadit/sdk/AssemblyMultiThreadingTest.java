@@ -64,12 +64,10 @@ public class AssemblyMultiThreadingTest extends MockHttpService {
     }
     /**
      * Saves a multithreaded upload and verifies that the requests are sent.
-     * @throws IOException - Thrown if an I/O error occurs while loading test resources.
-     * @throws LocalOperationException - If a local non-http operation fails.
-     * @throws RequestException -  If a request to Transloadit server fails.
+     * @throws Exception if the test fails
      */
     @Test
-    public void saveMultiThreadedUpload() throws IOException, LocalOperationException, RequestException {
+    public void saveMultiThreadedUpload() throws Exception {
         MockTusAssemblyMultiThreading assembly = new MockTusAssemblyMultiThreading(transloadit);
         assembly.wipeAssemblyID();
         assembly.setRunnableAssemblyListener(new AssemblyListener() {
@@ -190,6 +188,16 @@ public class AssemblyMultiThreadingTest extends MockHttpService {
                         .withHeader("Upload-Offset", uploadSize));
 
         AssemblyResponse response = assembly.save(true);
+        // save() returns as soon as the uploads have started.
+        long end = System.currentTimeMillis() + 10000;
+        boolean isRunning = true;
+        while (isRunning && System.currentTimeMillis() < end) {
+            Thread.sleep(10);
+            synchronized (assembly.threadList) {
+                isRunning = !assembly.threadList.isEmpty();
+            }
+        }
+        Assertions.assertFalse(isRunning, "The uploads have not ended");
         mockServerClient.verify(HttpRequest.request()
                 .withPath("/resumable/files").withMethod("POST"), VerificationTimes.atLeast(3));
 
