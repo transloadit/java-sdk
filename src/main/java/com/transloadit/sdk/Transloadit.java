@@ -606,9 +606,9 @@ public class Transloadit {
                 throw new LocalOperationException("Cannot sign Smart CDN URLs without a secret");
             }
 
-            String workspaceSlug = URLEncoder.encode(workspace, StandardCharsets.UTF_8.name());
-            String templateSlug = URLEncoder.encode(template, StandardCharsets.UTF_8.name());
-            String inputField = URLEncoder.encode(input, StandardCharsets.UTF_8.name());
+            String workspaceSlug = encodePathPart(workspace);
+            String templateSlug = encodePathPart(template);
+            String inputField = encodePathPart(input);
 
             // Use TreeMap to ensure keys in URL params are sorted.
             SortedMap<String, List<String>> params = new TreeMap<>();
@@ -644,5 +644,23 @@ public class Transloadit {
         } catch (UnsupportedEncodingException | NoSuchAlgorithmException | InvalidKeyException e) {
             throw new LocalOperationException("Failed to create signature: " + e.getMessage());
         }
+    }
+
+    /**
+     * Encodes a part of a URL path like encodeURIComponent in JavaScript.
+     *
+     * @param part Unencoded part of the path
+     * @return The encoded part
+     * @throws UnsupportedEncodingException if UTF-8 is not supported
+     */
+    private static String encodePathPart(String part) throws UnsupportedEncodingException {
+        // URLEncoder uses form encoding, which differs for these characters only.
+        return URLEncoder.encode(part, StandardCharsets.UTF_8.name())
+                .replace("+", "%20")
+                .replace("%21", "!")
+                .replace("%27", "'")
+                .replace("%28", "(")
+                .replace("%29", ")")
+                .replace("%7E", "~");
     }
 }
