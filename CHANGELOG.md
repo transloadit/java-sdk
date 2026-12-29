@@ -1,11 +1,13 @@
-### Unreleased
+### 2.4.0 / 2026-12-29
+
+Aborting uploads now works at any time, and the SDK no longer waits for an Assembly that can't finish.
 
 **Fixed**
 
 - `abortUploads()` now also works while `save()` is still creating the Assembly. Before, the uploads started anyway, or `save()` could fail. Your listener gets the error "Uploads aborted" once. The Assembly itself is not cancelled.
-- If files are missing after `abortUploads()` or a failed upload, the SDK stops waiting for the Assembly. A `save()` that waits for the result returns after an abort and throws the error after a failed upload. The connection for events is closed. Before, both stayed open until the server gave up.
 - After `abortUploads()`, an upload that was still waiting is no longer started.
-- If a file can't be opened during `save()`, the other files are closed, and the next `save()` no longer uploads them in addition.
+- If files are missing after `abortUploads()` or a failed upload, the SDK stops waiting for the Assembly and closes the connection for events. Before, it waited until the server gave up.
+- If `save()` fails because a file can't be opened, it closes the other files. Before, the next `save()` uploaded these files again, even if you had removed them from the Assembly.
 
 **Please check in your code**
 
