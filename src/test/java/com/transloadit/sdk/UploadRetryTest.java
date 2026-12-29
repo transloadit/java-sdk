@@ -70,6 +70,7 @@ public class UploadRetryTest {
     private boolean invertContent;
     private int declaredSize;
     private boolean abortWhileOpening;
+    private Runnable afterAbort = () -> { };
     private CyclicBarrier failures;
     private int pauseAfter = PAUSE_AFTER;
     private final AtomicReference<Thread> uploadThread = new AtomicReference<Thread>();
@@ -95,6 +96,7 @@ public class UploadRetryTest {
                 openedUploads.add(upload);
                 if (abortWhileOpening) {
                     assembly.abortUploads();
+                    afterAbort.run();
                 }
                 return upload;
             }
@@ -778,6 +780,35 @@ public class UploadRetryTest {
         assembly.save(true);
 
         Assertions.assertEquals(1, assembly.uploads.size());
+    }
+
+    /**
+     * An abort while the Assembly is being saved again stops the uploads of the earlier save() at once.
+     * @throws Exception if the test fails
+     */
+    @Test
+    public void earlyAbortStopsEarlierUploads() throws Exception {
+        pauseDuringUpload = true;
+        assembly.addFile(createFile(), "field");
+        assembly.save(true);
+        await(paused::get);
+
+        TusUploadRunnable earlier = assembly.threadList.get(0);
+        AtomicBoolean isStopped = new AtomicBoolean();
+        abortWhileOpening = true;
+        afterAbort = () -> {
+            try {
+                await(() -> !assembly.threadList.contains(earlier));
+                isStopped.set(true);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        assembly.save(true);
+
+        Assertions.assertTrue(isStopped.get());
+        Assertions.assertEquals(1, errors.size(), errors.toString());
+        assertFilesClosed();
     }
 
     /**

@@ -349,27 +349,29 @@ public class Assembly extends OptionsBuilder {
      * so that the listener can save the Assembly again.
      */
     private void finishPreparation(PendingSave save, boolean isFailed) {
+        synchronized (startLock) {
+            // If an upload fails at once, its listener may already have started another save().
+            if (pendingSave == save) {
+                pendingSave = null;
+            }
+            if (save.isAborted) {
+                // Another abort during the cleanup must not report anything.
+                isErrorReported.set(true);
+            }
+        }
         if (isFailed || save.isAborted) {
             for (TusUpload upload : uploads) {
                 new TusUploadRunnable(tusClient, upload, uploadChunkSize, this).closeFile();
             }
             uploads.clear();
         }
-
-        synchronized (startLock) {
-            // If an upload fails at once, its listener may already have started another save().
-            if (pendingSave == save) {
-                pendingSave = null;
-            }
-            if (!save.isAborted) {
-                return;
-            }
+        if (save.isAborted) {
             if (assemblyListener != null) {
                 runnableAssemblyListener = getAssemblyListener();
             }
             isErrorReported.set(false);
+            abortUploads(new LocalOperationException("Uploads aborted"));
         }
-        abortUploads(new LocalOperationException("Uploads aborted"));
     }
 
     /**
@@ -840,17 +842,26 @@ public class Assembly extends OptionsBuilder {
      * This Method is used to abort all parallel File uploads.
      * It informs the current {@link AssemblyListener} about the abortion.
      * If {@link #save(boolean)} is still creating the Assembly, its uploads are not started. The Assembly itself is
-     * not cancelled.
+     * not cancelled. Without resumable uploads, the files are sent while creating the Assembly, and cannot be aborted.
      */
     public void abortUploads() {
+        boolean isPending;
+        ThreadPoolExecutor startedExecutor;
+        List<TusUploadRunnable> startedUploads;
         synchronized (startLock) {
-            if (pendingSave != null) {
-                // Reported at the end of save(), which also stops uploads of an earlier save().
+            isPending = pendingSave != null;
+            if (isPending) {
                 pendingSave.isAborted = true;
-                return;
             }
+            startedExecutor = executor;
+            startedUploads = copyThreadList();
         }
-        abortUploads(new LocalOperationException("Uploads aborted"));
+        if (isPending) {
+            // Uploads of an earlier save() may still be running. The current one reports the abort when it ends.
+            stopUploads(startedExecutor, startedUploads);
+        } else {
+            abortUploads(new LocalOperationException("Uploads aborted"));
+        }
     }
 
     /**
@@ -860,18 +871,20 @@ public class Assembly extends OptionsBuilder {
      * @param e {@link Exception that lead to the abortion}
      */
     protected void abortUploads(Exception e) {
-        stopUploads();
-        reportError(e);
-    }
-
-    private void stopUploads() {
         ThreadPoolExecutor startedExecutor;
         List<TusUploadRunnable> startedUploads;
-        // The lock is not held while the uploads are stopped, because they have locks of their own.
         synchronized (startLock) {
             startedExecutor = executor;
             startedUploads = copyThreadList();
         }
+        stopUploads(startedExecutor, startedUploads);
+        reportError(e);
+    }
+
+    /**
+     * Stops uploads. {@link #startLock} must not be held, because the uploads have locks of their own.
+     */
+    private void stopUploads(ThreadPoolExecutor startedExecutor, List<TusUploadRunnable> startedUploads) {
         if (startedExecutor == null) {
             return;
         }
