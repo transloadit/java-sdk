@@ -617,6 +617,7 @@ public class Transloadit {
             }
             params.put("auth_key", Collections.singletonList(this.key));
             params.put("exp", Collections.singletonList(String.valueOf(expiresAt)));
+            params.remove("sig"); // Added below.
 
             List<String> queryParts = new ArrayList<>(params.size());
             for (Map.Entry<String, List<String>> entry : params.entrySet()) {

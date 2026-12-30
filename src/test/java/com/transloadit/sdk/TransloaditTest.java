@@ -496,4 +496,20 @@ public class TransloaditTest extends MockHttpService {
         String expectedUrl = "https://foo_workspace.tlcdn.com/foo_template/foo%2Finput?=nokey&B=1&a=2&a+b=3&a%2Bb=4&a-b=5&auth_key=foo_key&empty=&exp=1714525200000&rep=b&rep=a&rep=&rep=b&z+key%281%29%7E=a+b%28c%29%21%27*%2B%7E%26%3D%25%2F%2520&%C3%BC=%E6%97%A5%E6%9C%AC+%F0%9F%98%80&%F0%9F%98%80=emoji&%EE%80%80=bmp&sig=sha256%3A070c666a254db3c1c19370e55943679869cb715e127c8da980d65a652f4a1452";
         Assertions.assertEquals(expectedUrl, url);
     }
+
+    /**
+     * Values for the reserved parameters are replaced.
+     */
+    @Test
+    public void getSignedSmartCDNUrlReplacesReservedParams() throws LocalOperationException {
+        Transloadit client = new Transloadit("foo_key", "foo_secret");
+        Map<String, List<String>> params = new HashMap<>();
+        params.put("sig", Arrays.asList("x", "y"));
+        params.put("auth_key", Collections.singletonList("x"));
+        params.put("exp", Collections.singletonList("1"));
+
+        Assertions.assertEquals(
+                client.getSignedSmartCDNUrl("foo_workspace", "foo_template", "foo/input", null, 1714525200000L),
+                client.getSignedSmartCDNUrl("foo_workspace", "foo_template", "foo/input", params, 1714525200000L));
+    }
 }
