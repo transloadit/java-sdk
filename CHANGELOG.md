@@ -1,10 +1,15 @@
+### Unreleased
+
+**Fixed**
+
+- Signed Smart CDN URLs now work for file names with spaces and parentheses.
+- Signed Smart CDN URLs contain one `sig` parameter.
+
 ### 2.5.0 / 2026-12-30
 
 **Fixed**
 
 - If the API reports a rate limit, creating an Assembly waits and tries again, up to three times. The SDK was meant to do this, but it did not recognize the current answer of the API. Assemblies that send an `InputStream` without resumable uploads are not tried again, because the stream can't be read twice.
-- Signed Smart CDN URLs now work for file names with spaces and parentheses.
-- Signed Smart CDN URLs contain one `sig` parameter.
 
 **Please check in your code**
 
