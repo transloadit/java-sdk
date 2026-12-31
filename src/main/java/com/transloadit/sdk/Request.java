@@ -157,18 +157,18 @@ public class Request {
                 .post(getBody(payload, files, fileStreams))
                 .addHeader("Transloadit-Client", this.version)
                 .build();
+        // An input stream has been read now, so another request can't send it from its start.
+        boolean canRepeat = fileStreams == null || fileStreams.isEmpty();
 
         try {
             Response response = httpClient.newCall(request).execute();
-            // An input stream has already been read and can't be sent again.
-            boolean canRepeat = fileStreams == null || fileStreams.isEmpty();
             if (retryAttemptsRateLimitLeft > 0 && canRepeat && isRateLimited(response)) {
                 return retryRateLimit(response, url, params, extraData, files, fileStreams);
             }
 
             return response;
         } catch (IOException e) {
-            if (qualifiedForRetry(e)) {
+            if (canRepeat && qualifiedForRetry(e)) {
                delayBeforeRetry();
                 return post(url, params, extraData, files, fileStreams);
             } else {

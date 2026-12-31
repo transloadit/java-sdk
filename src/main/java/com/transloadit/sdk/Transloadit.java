@@ -294,6 +294,8 @@ public class Transloadit {
      * All retry attempts are made in addition to those made by the HTTP library. As a result the effective number
      * of retries can be higher. Also this value should be handled with care as fast failing could be a wanted
      * behaviour.
+     * Once an {@link java.io.InputStream} is being sent without resumable uploads, that request is not retried, because
+     * the stream can't be read again.
      * @param retryAttemptsRequestException Number of extra retry attempts
      */
     public void setRetryAttemptsRequestException(int retryAttemptsRequestException) {
