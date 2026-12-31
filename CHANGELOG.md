@@ -9,6 +9,7 @@
 - If the API or a proxy answers without the status of an Assembly, for example with an HTML page or with `{}`, creating, getting and cancelling an Assembly now throw a `RequestException`. Before, a `JSONException` was thrown, either at once or later when your code read the response, and an empty status counted as a finished Assembly.
 - If you turned on `setRetryAttemptsRequestException()`, `save(false)` no longer tries again after a connection error once it has started to send an `InputStream`, and throws the error at once. Before, the second attempt sent an empty or incomplete file.
 - `save(false)` now sends an `InputStream` to its end, so it takes until the stream ends. Before, a slow stream, for example from a network connection, was cut off or sent empty without an error.
+- `save(false)` now sends an `InputStream` as a file with its field name as the file name, like resumable uploads do. Before, the API took its content for a text field, so the Assembly did not get the file.
 
 ### 2.5.0 / 2026-12-30
 

@@ -369,7 +369,8 @@ public class Request {
         }
 
         for (Map.Entry<String, StreamRequestBody> entry : streamBodies.entrySet()) {
-            builder.addFormDataPart(entry.getKey(), null, entry.getValue());
+            // Without a file name, the API takes it for a text field. Resumable uploads use the same name.
+            builder.addFormDataPart(entry.getKey(), entry.getKey(), entry.getValue());
         }
 
         for (Map.Entry<String, String> entry : data.entrySet()) {

@@ -129,6 +129,19 @@ public class StreamUploadTest {
     }
 
     /**
+     * Checks that streams are sent as files. Without a file name, the API takes them for text fields.
+     *
+     * @throws Exception if the request fails.
+     */
+    @Test
+    public void sendsStreamAsFile() throws Exception {
+        Assembly assembly = transloadit.newAssembly();
+        assembly.addFile(new ByteArrayInputStream(new byte[]{'a'}), "photo.jpg");
+        assembly.save(false);
+        Assertions.assertTrue(bodies.get(0).contains("name=\"photo.jpg\"; filename=\"photo.jpg\"\r\n"), bodies.get(0));
+    }
+
+    /**
      * Checks that a stream is sent while it is being read, and not first read into memory.
      *
      * @throws Exception if the request fails.
