@@ -165,6 +165,7 @@ public class Assembly extends OptionsBuilder {
      * {@link java.io.File Files} will be replaced.
      * An input stream cannot be read again, so its upload is only continued after an error if nothing had been read
      * for the failed request. Uploads of a {@link java.io.File} are always continued.
+     * Without resumable uploads, the stream is sent to its end, so saving the Assembly takes until the stream ends.
      * Before the Assembly is saved again, a stream which was already read must be replaced with this method.
      *
      * @param inputStream {@link InputStream} the file to be uploaded.
