@@ -4,6 +4,7 @@
 
 - Signed Smart CDN URLs now work for file names with spaces and parentheses.
 - Signed Smart CDN URLs contain one `sig` parameter.
+- API calls and resumable uploads no longer follow redirects to another host, scheme or port. They fail with a `RequestException` instead. Resumable uploads follow no redirects at all, even if you set the Java property `http.strictPostRedirect`.
 
 ### 2.5.0 / 2026-12-30
 

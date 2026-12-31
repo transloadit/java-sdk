@@ -50,6 +50,7 @@ public class Request {
     private static final long MAX_ERROR_BYTES = 1024 * 1024;
     // Longer waits than the API really asks for are replaced by the default.
     private static final double MAX_RETRY_IN_SECONDS = 3600;
+    private static final String REDIRECT_REFUSED = "Refused to follow a redirect to another host.";
     private Transloadit transloadit;
     private OkHttpClient httpClient = new OkHttpClient();
     private int retryAttemptsRateLimitLeft;
@@ -69,12 +70,13 @@ public class Request {
         this.qualifiedErrorsForRetry = transloadit.getQualifiedErrorsForRetry();
         this.retryDelay = transloadit.getRetryDelay();
         this.version = transloadit.getVersionInfo();
+        refuseRedirectsToOtherHosts();
     }
 
     /**
      * Makes this request fail instead of following a redirect to another scheme, host or port.
      */
-    void refuseRedirectsToOtherHosts() {
+    private void refuseRedirectsToOtherHosts() {
         httpClient = httpClient.newBuilder().addNetworkInterceptor(chain -> {
             Response response = chain.proceed(chain.request());
             String location = response.header("Location");
@@ -84,7 +86,7 @@ public class Request {
                 if (to != null && !(to.scheme().equals(from.scheme()) && to.host().equals(from.host())
                         && to.port() == from.port())) {
                     response.close();
-                    throw new IOException("Refused to follow a redirect to another host.");
+                    throw new IOException(REDIRECT_REFUSED);
                 }
             }
             return response;
@@ -551,6 +553,10 @@ public class Request {
      * @return true / false
      */
     protected boolean qualifiedForRetry(Exception e) {
+        if (REDIRECT_REFUSED.equals(e.getMessage())) {
+            // The API may have done its work before it redirected.
+            return false;
+        }
         String fullInformation = e.toString();
         for (String s : qualifiedErrorsForRetry) {
             if (fullInformation.contains(s)) {

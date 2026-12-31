@@ -353,7 +353,6 @@ public class Transloadit {
             throws RequestException, LocalOperationException {
         String assemblyUrl = checkAssemblyUrl(url);
         Request request = new Request(this);
-        request.refuseRedirectsToOtherHosts();
         return new AssemblyResponse(request.get(assemblyUrl));
     }
 
@@ -369,7 +368,6 @@ public class Transloadit {
             throws RequestException, LocalOperationException {
         String assemblyUrl = checkAssemblyUrl(url);
         Request request = new Request(this);
-        request.refuseRedirectsToOtherHosts();
         return new AssemblyResponse(request.delete(assemblyUrl, new HashMap<String, Object>()));
     }
 

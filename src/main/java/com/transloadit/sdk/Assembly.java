@@ -22,6 +22,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.util.ArrayList;
@@ -107,7 +108,15 @@ public class Assembly extends OptionsBuilder {
         this.steps = steps;
         this.files = files;
         this.options = options;
-        tusClient = new TusClient();
+        tusClient = new TusClient() {
+            @Override
+            public void prepareConnection(HttpURLConnection connection) {
+                super.prepareConnection(connection);
+                // With http.strictPostRedirect, the upload would continue at an address given by another host. The
+                // host of a redirect is only known after following it, so redirects on the same host are refused too.
+                connection.setInstanceFollowRedirects(false);
+            }
+        };
         tusClient.setHeaders(Collections.singletonMap("Transloadit-Client", transloadit.getVersionInfo()));
         tusURLStore = new SynchronizedURLStore();
         uploads = new ArrayList<TusUpload>();
