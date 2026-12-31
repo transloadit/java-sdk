@@ -6,6 +6,7 @@
 - Signed Smart CDN URLs contain one `sig` parameter.
 - API calls and resumable uploads no longer follow redirects to another host, scheme or port. They fail with a `RequestException` instead. Resumable uploads follow no redirects at all, even if you set the Java property `http.strictPostRedirect`.
 - `save()` now works if the Template contains a `redirect_url`. The SDK does not open that address.
+- If the API or a proxy answers without the status of an Assembly, for example with an HTML page or with `{}`, creating, getting and cancelling an Assembly now throw a `RequestException`. Before, a `JSONException` was thrown, either at once or later when your code read the response, and an empty status counted as a finished Assembly.
 
 ### 2.5.0 / 2026-12-30
 

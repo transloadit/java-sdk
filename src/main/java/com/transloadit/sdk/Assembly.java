@@ -16,6 +16,7 @@ import io.tus.java.client.TusUploader;
 // CHECKSTYLE:ON
 import org.jetbrains.annotations.TestOnly;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -310,10 +311,14 @@ public class Assembly extends OptionsBuilder {
         }
 
         startedSave = null;
-        AssemblyResponse response = new AssemblyResponse(
-                createRequest().post(getCreationUrl(), options, null, files, fileStreams));
-        if (shouldWaitWithSSE() && !response.isFinished()) {
-            listenToServerSentEvents(response);
+        AssemblyResponse response = Transloadit.checkAssembly(new AssemblyResponse(
+                createRequest().post(getCreationUrl(), options, null, files, fileStreams)));
+        try {
+            if (shouldWaitWithSSE() && !response.isFinished()) {
+                listenToServerSentEvents(response);
+            }
+        } catch (JSONException e) {
+            throw Transloadit.missingAssembly(response, e);
         }
 
         return shouldWaitWithoutSSE() ? waitTillComplete(response) : response;
@@ -337,24 +342,26 @@ public class Assembly extends OptionsBuilder {
         Map<String, String> tusOptions = new HashMap<String, String>();
         tusOptions.put("tus_num_expected_upload_files", Integer.toString(getNumberOfFiles()));
 
-        AssemblyResponse response = new AssemblyResponse(
-                request.post(getCreationUrl(), options, tusOptions, null, null), true);
-
-        // check if the assembly returned an error
-        if (response.hasError()) {
-            throw new RequestException("Request to Assembly failed: " + response.json().getString("error"));
-        }
-
-        if (save.isAborted) {
-            return response;
-        }
-
-        if (shouldWaitWithSSE()) {
-            save.eventsource = listenToServerSentEvents(response);
-        }
+        AssemblyResponse response = Transloadit.checkAssembly(new AssemblyResponse(
+                request.post(getCreationUrl(), options, tusOptions, null, null), true));
 
         try {
+            // check if the assembly returned an error
+            if (response.hasError()) {
+                throw new RequestException("Request to Assembly failed: " + response.json().getString("error"));
+            }
+
+            if (save.isAborted) {
+                return response;
+            }
+
+            if (shouldWaitWithSSE()) {
+                save.eventsource = listenToServerSentEvents(response);
+            }
+
             handleTusUpload(response);
+        } catch (JSONException e) {
+            throw Transloadit.missingAssembly(response, e);
         } catch (IOException e) {
             throw new LocalOperationException(e);
         } catch (ProtocolException e) {
@@ -763,6 +770,8 @@ public class Assembly extends OptionsBuilder {
             }
         } catch (InterruptedException e) {
             throw new LocalOperationException(e);
+        } catch (JSONException e) {
+            throw Transloadit.missingAssembly(response, e);
         }
 
         Exception failure = save == null || response.isFinished() ? null : save.failure.get();

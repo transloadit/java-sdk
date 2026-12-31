@@ -8,6 +8,8 @@ import com.transloadit.sdk.response.Response;
 import org.apache.commons.codec.binary.Hex;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -338,7 +340,7 @@ public class Transloadit {
      */
     public AssemblyResponse getAssembly(String id) throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new AssemblyResponse(request.get("/assemblies/" + Request.escapePathSegment(id)));
+        return checkAssembly(new AssemblyResponse(request.get("/assemblies/" + Request.escapePathSegment(id))));
     }
 
     /**
@@ -353,7 +355,7 @@ public class Transloadit {
             throws RequestException, LocalOperationException {
         String assemblyUrl = checkAssemblyUrl(url);
         Request request = new Request(this);
-        return new AssemblyResponse(request.get(assemblyUrl));
+        return checkAssembly(new AssemblyResponse(request.get(assemblyUrl)));
     }
 
     /**
@@ -368,7 +370,45 @@ public class Transloadit {
             throws RequestException, LocalOperationException {
         String assemblyUrl = checkAssemblyUrl(url);
         Request request = new Request(this);
-        return new AssemblyResponse(request.delete(assemblyUrl, new HashMap<String, Object>()));
+        return checkAssembly(new AssemblyResponse(request.delete(assemblyUrl, new HashMap<String, Object>())));
+    }
+
+    /**
+     * Checks that an answer of the API contains the status of an Assembly or an error.
+     *
+     * @param response answer of the API.
+     * @return the same response.
+     * @throws RequestException if it contains anything else, for example the HTML page of a proxy.
+     */
+    static AssemblyResponse checkAssembly(AssemblyResponse response) throws RequestException {
+        JSONObject json;
+        try {
+            json = response.json();
+        } catch (JSONException e) {
+            throw missingAssembly(response, e);
+        }
+        if (!isText(json.opt("ok")) && !isText(json.opt("error"))) {
+            throw missingAssembly(response, null);
+        }
+        return response;
+    }
+
+    private static boolean isText(@Nullable Object value) {
+        return value instanceof String && !((String) value).trim().isEmpty();
+    }
+
+    /**
+     * Creates the exception for an answer which does not contain the expected details of an Assembly.
+     *
+     * @param response answer of the API.
+     * @param cause    the reason, or null.
+     * @return the exception to throw.
+     */
+    static RequestException missingAssembly(AssemblyResponse response, @Nullable JSONException cause) {
+        RequestException exception = new RequestException("The API answered with HTTP status " + response.status()
+                + ", but without the expected details of an Assembly.");
+        exception.initCause(cause);
+        return exception;
     }
 
     /**
