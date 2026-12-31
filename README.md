@@ -46,7 +46,7 @@ The SDK supports two methods of authentication:
 This is the traditional method where you provide both your API key and secret:
 
 ```java
-Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
+Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
 ```
 
 #### 2. Using External Signature Provider (Since v2.1.0)
@@ -55,27 +55,15 @@ For enhanced security in client applications, you can provide signatures from an
 
 ```java
 import com.transloadit.sdk.SignatureProvider;
+import com.transloadit.sdk.Transloadit;
 
-// Implement a signature provider that fetches signatures from your backend
-SignatureProvider signatureProvider = new SignatureProvider() {
-    @Override
-    public String generateSignature(String paramsJson) throws Exception {
-        // Make a request to your backend to sign the parameters
-        // This example uses a hypothetical HTTP client
-        HttpResponse response = httpClient.post("https://your-backend.com/sign")
-            .body(paramsJson)
-            .execute();
+public final class SignedClient {
+  private SignedClient() {}
 
-        if (response.isSuccessful()) {
-            return response.body().getString("signature");
-        } else {
-            throw new Exception("Failed to get signature from backend");
-        }
-    }
-};
-
-// Initialize Transloadit with the signature provider
-Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", signatureProvider);
+  public static Transloadit create(String authKey, SignatureProvider approvedSignatures) {
+    return new Transloadit(authKey, approvedSignatures);
+  }
+}
 ```
 
 This approach is particularly useful for:
@@ -89,42 +77,45 @@ This approach is particularly useful for:
 To create an assembly, you use the `newAssembly` method.
 
 ```java
+import com.transloadit.sdk.Assembly;
 import com.transloadit.sdk.Transloadit;
 import com.transloadit.sdk.exceptions.LocalOperationException;
 import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.AssemblyResponse;
-
 import java.io.File;
 import java.util.HashMap;
+import java.util.Map;
 
 public class Main {
-    public static void main(String[] args) {
-        // Using traditional authentication (for backend applications)
-        Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
-        Assembly assembly = transloadit.newAssembly();
+  public static void main(String[] args) {
+    Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
 
-        Map<String, Object> stepOptions = new HashMap<>();
-        stepOptions.put("width", 75);
-        stepOptions.put("height", 75);
-        assembly.addStep("resize", "/image/resize", stepOptions);
+    Assembly assembly = transloadit.newAssembly();
 
-        assembly.addFile(new File("PATH/TO/FILE.jpg"));
-        // you can skip this part if you don't want to wait till the
-        // assembly is complete
-        assembly.setShouldWaitForCompletion(true);
-        try {
-            AssemblyResponse response = assembly.save();
+    Map<String, Object> stepOptions = new HashMap<>();
+    stepOptions.put("width", 75);
+    stepOptions.put("height", 75);
+    assembly.addStep("resize", "/image/resize", stepOptions);
 
-            System.out.println(response.getId());
-            System.out.println(response.getUrl());
-            System.out.println(response.json());
+    assembly.addFile(new File("PATH/TO/FILE.jpg"));
+    // you can skip this part if you don't want to wait till the
+    // assembly is complete
+    assembly.setShouldWaitForCompletion(true);
+    try {
+      AssemblyResponse response = assembly.save();
+      if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
 
-        } catch (RequestException | LocalOperationException e) {
-            // handle exception here
-        }
+      System.out.println(response.getId());
+      System.out.println(response.getUrl());
+      System.out.println(response.json());
+    } catch (RequestException | LocalOperationException e) {
+      System.err.println("Request failed.");
+      System.exit(1);
     }
+  }
 }
+
 ```
 
 ### Get an Assembly
@@ -138,26 +129,30 @@ import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.AssemblyResponse;
 
 public class Main {
-    public static void main(String[] args) {
-        Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
-        try {
-            AssemblyResponse response = transloadit.getAssembly("ASSEMBLY_ID");
+  public static void main(String[] args) {
+    Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
 
-            System.out.println(response.getUrl());
-            System.out.println(response.json());
+    try {
+      AssemblyResponse response = transloadit.getAssembly("ASSEMBLY_ID");
+      if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
 
-        } catch (RequestException | LocalOperationException e) {
-            // handle exception here
-        }
+      System.out.println(response.getUrl());
+      System.out.println(response.json());
+    } catch (RequestException | LocalOperationException e) {
+      System.err.println("Request failed.");
+      System.exit(1);
     }
+  }
 }
+
 ```
 
 You may also get an assembly by url with the `getAssemblyByUrl` method.
 
 ```java
     AssemblyResponse response = transloadit.getAssemblyByUrl("ASSEMBLY_URL");
+    if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
 ```
 
 ### Cancel an Assembly
@@ -171,18 +166,22 @@ import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.AssemblyResponse;
 
 public class Main {
-    public static void main(String[] args) {
-        Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
-        try {
-            AssemblyResponse response = transloadit.cancelAssembly("ASSEMBLY_URL");
+  public static void main(String[] args) {
+    Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
 
-            System.out.println(response.isCancelled()); // prints true
-        } catch (RequestException | LocalOperationException e) {
-            // handle exception here
-        }
+    try {
+      AssemblyResponse response = transloadit.cancelAssembly("ASSEMBLY_URL");
+      if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
+
+      System.out.println(response.isCanceled()); // true when cancellation succeeded
+    } catch (RequestException | LocalOperationException e) {
+      System.err.println("Request failed.");
+      System.exit(1);
     }
+  }
 }
+
 ```
 
 ### List Assemblies
@@ -196,26 +195,29 @@ import com.transloadit.sdk.Transloadit;
 import com.transloadit.sdk.exceptions.LocalOperationException;
 import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.ListResponse;
-
 import java.util.HashMap;
+import java.util.Map;
 
 public class Main {
-    public static void main(String[] args) {
-        Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
-        try {
-            Map<String, Object> options = new HashMap<>();
-            options.put("pagesize", 10);
-            ListResponse response = transloadit.listAssemblies(options);
+  public static void main(String[] args) {
+    Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
 
-            System.out.println(response.size());  // number of assemblies on the list.
-            System.out.println(response.getItems());  // returns an iterable json array
+    try {
+      Map<String, Object> options = new HashMap<>();
+      options.put("pagesize", 10);
+      ListResponse response = transloadit.listAssemblies(options);
+      if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
 
-        } catch (RequestException | LocalOperationException e) {
-            // handle exception here
-        }
+      System.out.println(response.size()); // number of assemblies on the list.
+      System.out.println(response.getItems()); // returns an iterable json array
+    } catch (RequestException | LocalOperationException e) {
+      System.err.println("Request failed.");
+      System.exit(1);
     }
+  }
 }
+
 ```
 
 ### Create a Template
@@ -223,39 +225,44 @@ public class Main {
 To create a new template, you use the `newTemplate` method, passing the template name as a parameter.
 
 ```java
+import com.transloadit.sdk.Template;
 import com.transloadit.sdk.Transloadit;
 import com.transloadit.sdk.exceptions.LocalOperationException;
 import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.Response;
-
 import java.util.HashMap;
+import java.util.Map;
 
 public class Main {
-    public static void main(String[] args) {
-        Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
-        Template template = transloadit.newTemplate("MY_TEMPLATE_NAME");
+  public static void main(String[] args) {
+    Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
 
-        Map<String, Object> resizeOptions = new HashMap<>();
-        resizeOptions.put("width", 75);
-        resizeOptions.put("height", 75);
+    Template template = transloadit.newTemplate("MY_TEMPLATE_NAME");
 
-        Map<String, Object> optimizeOptions = new HashMap<>();
-        optimizeOptions.put("use", ":original");
+    Map<String, Object> resizeOptions = new HashMap<>();
+    resizeOptions.put("width", 75);
+    resizeOptions.put("height", 75);
 
-        template.addStep("resize", "/image/resize", resizeOptions);
-        template.addStep("resize", "/image/optimize", optimizeOptions);
+    Map<String, Object> optimizeOptions = new HashMap<>();
+    optimizeOptions.put("use", ":original");
 
-        try {
-            Response response = template.save();
+    template.addStep("resize", "/image/resize", resizeOptions);
+    template.addStep("optimize", "/image/optimize", optimizeOptions);
 
-            System.out.println(response.json());
-            System.out.println(response.json().getString("id")); // gets the Template ID.
-        } catch (RequestException | LocalOperationException e) {
-            // handle exception here
-        }
+    try {
+      Response response = template.save();
+      if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
+
+      System.out.println(response.json());
+      System.out.println(response.json().getString("id")); // gets the Template ID.
+    } catch (RequestException | LocalOperationException e) {
+      System.err.println("Request failed.");
+      System.exit(1);
     }
+  }
 }
+
 ```
 
 ### Update a Template
@@ -263,37 +270,44 @@ public class Main {
 To update a template, you use the `updateTemplate` method, passing the Template ID and options to update as a parameters.
 
 ```java
-import com.transloadit.sdk.Transloadit;
 import com.transloadit.sdk.Steps;
+import com.transloadit.sdk.Transloadit;
 import com.transloadit.sdk.exceptions.LocalOperationException;
 import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.Response;
-
 import java.util.HashMap;
+import java.util.Map;
+import org.json.JSONObject;
 
 public class Main {
-    public static void main(String[] args) {
-        Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
-        Steps steps = new Steps();
+  public static void main(String[] args) {
+    Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
 
-        Map<String, Object> stepOptions = new HashMap<>();
-        stepOptions.put("width", 150);
-        stepOptions.put("height", 150);
-        steps.addStep("resize", "/image/resize", stepOptions);
+    Steps steps = new Steps();
 
-        Map<String, Object> templateOptions = new HashMap<>();
-        templateOptions.put("steps", steps.toMap());
-        templateOptions.put("name", "MY_NEW_TEMPLATE_NAME");
+    Map<String, Object> stepOptions = new HashMap<>();
+    stepOptions.put("width", 150);
+    stepOptions.put("height", 150);
+    steps.addStep("resize", "/image/resize", stepOptions);
 
-        try {
-            Response response = transloadit.updateTemplate("TEMPLATE_ID", templateOptions);
+    Map<String, Object> instructions = new HashMap<>();
+    instructions.put("steps", steps.toMap());
 
-        } catch (RequestException | LocalOperationException e) {
-            // handle exception here
-        }
+    Map<String, Object> templateOptions = new HashMap<>();
+    templateOptions.put("template", new JSONObject(instructions).toString());
+    templateOptions.put("name", "MY_NEW_TEMPLATE_NAME");
+
+    try {
+      Response response = transloadit.updateTemplate("TEMPLATE_ID", templateOptions);
+      if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
+    } catch (RequestException | LocalOperationException e) {
+      System.err.println("Request failed.");
+      System.exit(1);
     }
+  }
 }
+
 ```
 
 ### Delete a Template
@@ -305,21 +319,23 @@ import com.transloadit.sdk.Transloadit;
 import com.transloadit.sdk.exceptions.LocalOperationException;
 import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.Response;
-
 import java.util.HashMap;
 
 public class Main {
-    public static void main(String[] args) {
-        Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
-        try {
-            Response response = transloadit.deleteTemplate("TEMPLATE_ID");
+  public static void main(String[] args) {
+    Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
 
-        } catch (RequestException | LocalOperationException e) {
-            // handle exception here
-        }
+    try {
+      Response response = transloadit.deleteTemplate("TEMPLATE_ID");
+      if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
+    } catch (RequestException | LocalOperationException e) {
+      System.err.println("Request failed.");
+      System.exit(1);
     }
+  }
 }
+
 ```
 
 ### List Templates
@@ -333,20 +349,23 @@ import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.ListResponse;
 
 public class Main {
-    public static void main(String[] args) {
-        Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
-        try {
-            ListResponse response = transloadit.listTemplates();
+  public static void main(String[] args) {
+    Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
 
-            System.out.println(response.size());  // number of assemblies on the list.
-            System.out.println(response.getItems());  // returns an iterable json array
+    try {
+      ListResponse response = transloadit.listTemplates();
+      if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
 
-        } catch (RequestException | LocalOperationException e) {
-            // handle exception here
-        }
+      System.out.println(response.size()); // number of assemblies on the list.
+      System.out.println(response.getItems()); // returns an iterable json array
+    } catch (RequestException | LocalOperationException e) {
+      System.err.println("Request failed.");
+      System.exit(1);
     }
+  }
 }
+
 ```
 
 ### Get a template
@@ -360,17 +379,21 @@ import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.Response;
 
 public class Main {
-    public static void main(String[] args) {
-        Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
-        try {
-            AssemblyResponse response = transloadit.getTemplate("TEMPLATE_ID");
-            System.out.println(response.json());
-        } catch (RequestException | LocalOperationException e) {
-            // handle exception here
-        }
+  public static void main(String[] args) {
+    Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
+
+    try {
+      Response response = transloadit.getTemplate("TEMPLATE_ID");
+      if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
+      System.out.println(response.json());
+    } catch (RequestException | LocalOperationException e) {
+      System.err.println("Request failed.");
+      System.exit(1);
     }
+  }
 }
+
 ```
 
 ### Get bill
@@ -384,18 +407,22 @@ import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.Response;
 
 public class Main {
-    public static void main(String[] args) {
-        Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", "YOUR_TRANSLOADIT_SECRET");
 
-        try {
-            ListResponse response = transloadit.getBill(3, 2017);
+  public static void main(String[] args) {
+    Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv("TRANSLOADIT_SECRET"));
 
-            System.out.println(response.json());
-        } catch (RequestException | LocalOperationException e) {
-            // handle exception here
-        }
+    try {
+      Response response = transloadit.getBill(3, 2017);
+      if (response.json().has("error")) throw new IllegalStateException(response.json().getString("error"));
+
+      System.out.println(response.json());
+    } catch (RequestException | LocalOperationException e) {
+      System.err.println("Request failed.");
+      System.exit(1);
     }
+  }
 }
+
 ```
 
 ## Example
