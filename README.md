@@ -51,7 +51,9 @@ Transloadit transloadit = new Transloadit("YOUR_TRANSLOADIT_KEY", System.getenv(
 
 #### 2. Using External Signature Provider (Since v2.1.0)
 
-For enhanced security in client applications, you can provide signatures from an external source (like your backend server) instead of including the secret in your application:
+For enhanced security in client applications, you can provide signatures from an external source (like your backend server) instead of including the secret in your application.
+
+Your `SignatureProvider` gets the parameters as text. Let your backend check who is asking and what they may upload, sign exactly this text, and return the signature:
 
 ```java
 import com.transloadit.sdk.SignatureProvider;
@@ -115,7 +117,6 @@ public class Main {
     }
   }
 }
-
 ```
 
 ### Get an Assembly
@@ -145,7 +146,6 @@ public class Main {
     }
   }
 }
-
 ```
 
 You may also get an assembly by url with the `getAssemblyByUrl` method.
@@ -181,7 +181,6 @@ public class Main {
     }
   }
 }
-
 ```
 
 ### List Assemblies
@@ -217,7 +216,6 @@ public class Main {
     }
   }
 }
-
 ```
 
 ### Create a Template
@@ -262,7 +260,6 @@ public class Main {
     }
   }
 }
-
 ```
 
 ### Update a Template
@@ -307,7 +304,6 @@ public class Main {
     }
   }
 }
-
 ```
 
 ### Delete a Template
@@ -335,7 +331,6 @@ public class Main {
     }
   }
 }
-
 ```
 
 ### List Templates
@@ -365,7 +360,6 @@ public class Main {
     }
   }
 }
-
 ```
 
 ### Get a template
@@ -393,7 +387,6 @@ public class Main {
     }
   }
 }
-
 ```
 
 ### Get bill
@@ -422,7 +415,6 @@ public class Main {
     }
   }
 }
-
 ```
 
 ## Example
