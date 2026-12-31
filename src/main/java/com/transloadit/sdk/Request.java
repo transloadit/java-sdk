@@ -85,7 +85,8 @@ public class Request {
             if (response.isRedirect() && location != null) {
                 HttpUrl from = chain.request().url();
                 HttpUrl to = from.resolve(location);
-                if (to != null && !(to.scheme().equals(from.scheme()) && to.host().equals(from.host())
+                // It is null for other schemes and invalid addresses.
+                if (to == null || !(to.scheme().equals(from.scheme()) && to.host().equals(from.host())
                         && to.port() == from.port())) {
                     response.close();
                     throw new IOException(REDIRECT_REFUSED);

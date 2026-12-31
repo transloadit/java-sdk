@@ -126,6 +126,20 @@ public class RedirectTest {
     }
 
     /**
+     * Checks that a redirect to an address that is not HTTP is an error too, and not an answer of the API.
+     */
+    @Test
+    public void refusesRedirectsWithoutHttpAddress() {
+        for (String location : new String[] {"ftp://other.example/secret", "http://"}) {
+            server.respondWith("302 Found", "Location: " + location + "\r\n", "{}");
+            RequestException error = Assertions.assertThrows(RequestException.class,
+                    () -> transloadit.listTemplates(), location);
+            Assertions.assertEquals("java.io.IOException: Refused to follow a redirect to another host.",
+                    error.getMessage(), location);
+        }
+    }
+
+    /**
      * Checks that a proxy of the system is still used, and that redirects are handled the same way there.
      *
      * @throws Exception if a request fails.
