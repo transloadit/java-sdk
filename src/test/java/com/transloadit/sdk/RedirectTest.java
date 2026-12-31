@@ -1,6 +1,7 @@
 package com.transloadit.sdk;
 
 import com.transloadit.sdk.exceptions.RequestException;
+import com.transloadit.sdk.response.AssemblyResponse;
 import com.transloadit.sdk.response.Response;
 import io.tus.java.client.ProtocolException;
 import io.tus.java.client.TusUpload;
@@ -174,6 +175,32 @@ public class RedirectTest {
         Assertions.assertThrows(ProtocolException.class,
                 () -> assembly.tusClient.createUpload(new TusUpload(new File("LICENSE"))));
         Assertions.assertEquals(Collections.singletonList("POST /files HTTP/1.1"), server.requestLines);
+        Assertions.assertEquals(0, otherServer.connections.get());
+    }
+
+    /**
+     * Checks that an Assembly can be created if its Template contains a redirect_url, which is not requested.
+     *
+     * @throws Exception if the Assembly can't be created.
+     */
+    @Test
+    public void createsAssemblyWithRedirectUrl() throws Exception {
+        try (LocalTusServer api = new LocalTusServer()) {
+            api.redirectUrl = otherServer.getUrl() + "/thanks";
+            transloadit = new Transloadit("KEY", "SECRET", api.getUrl());
+            for (boolean isResumable : new boolean[]{false, true}) {
+                for (boolean hasId : new boolean[]{false, true}) {
+                    Assembly assembly = newAssembly();
+                    if (!hasId) {
+                        assembly.wipeAssemblyID();
+                    }
+                    AssemblyResponse response = assembly.save(isResumable);
+                    Assertions.assertEquals(200, response.status());
+                    Assertions.assertEquals(api.getUrl() + "/assemblies" + (hasId ? "/" + assembly.assemblyId : ""),
+                            response.getSslUrl());
+                }
+            }
+        }
         Assertions.assertEquals(0, otherServer.connections.get());
     }
 }

@@ -349,7 +349,8 @@ public class AssemblyUrlTest {
         for (boolean isResumable : new boolean[]{false, true}) {
             AssemblyResponse response = newAssembly().save(isResumable);
             Assertions.assertEquals(otherServer.getUrl() + PATH, response.getSslUrl());
-            Assertions.assertEquals(Collections.singletonList("POST /assemblies HTTP/1.1"), server.requestLines);
+            Assertions.assertEquals(Collections.singletonList("POST /assemblies?redirect=false HTTP/1.1"),
+                    server.requestLines);
         }
     }
 
@@ -362,7 +363,8 @@ public class AssemblyUrlTest {
             Assembly assembly = newAssembly();
             assembly.setShouldWaitForCompletion(true);
             Assertions.assertThrows(LocalOperationException.class, () -> assembly.save(isResumable));
-            Assertions.assertEquals(Collections.singletonList("POST /assemblies HTTP/1.1"), server.requestLines);
+            Assertions.assertEquals(Collections.singletonList("POST /assemblies?redirect=false HTTP/1.1"),
+                    server.requestLines);
         }
         Assertions.assertEquals(Collections.emptyList(), otherServer.requestLines);
     }

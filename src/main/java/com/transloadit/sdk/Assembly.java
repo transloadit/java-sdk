@@ -311,12 +311,17 @@ public class Assembly extends OptionsBuilder {
 
         startedSave = null;
         AssemblyResponse response = new AssemblyResponse(
-                createRequest().post(obtainUploadUrlSuffix(), options, null, files, fileStreams));
+                createRequest().post(getCreationUrl(), options, null, files, fileStreams));
         if (shouldWaitWithSSE() && !response.isFinished()) {
             listenToServerSentEvents(response);
         }
 
         return shouldWaitWithoutSSE() ? waitTillComplete(response) : response;
+    }
+
+    private String getCreationUrl() {
+        // Otherwise the API answers with a redirect if the Template or the options contain a redirect_url.
+        return obtainUploadUrlSuffix() + "?redirect=false";
     }
 
     private Request createRequest() throws LocalOperationException {
@@ -333,7 +338,7 @@ public class Assembly extends OptionsBuilder {
         tusOptions.put("tus_num_expected_upload_files", Integer.toString(getNumberOfFiles()));
 
         AssemblyResponse response = new AssemblyResponse(
-                request.post(obtainUploadUrlSuffix(), options, tusOptions, null, null), true);
+                request.post(getCreationUrl(), options, tusOptions, null, null), true);
 
         // check if the assembly returned an error
         if (response.hasError()) {
