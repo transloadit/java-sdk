@@ -1,3 +1,16 @@
+### 2.6.0 / 2026-12-31
+
+**Fixed**
+
+- Signed Smart CDN URLs now work for file names with spaces and parentheses.
+- Signed Smart CDN URLs contain one `sig` parameter.
+- API calls and resumable uploads no longer follow redirects to another host, scheme or port. They fail with a `RequestException` instead. Resumable uploads follow no redirects at all, even if you set the Java property `http.strictPostRedirect`.
+- `save()` now works if the Template contains a `redirect_url`. The SDK does not open that address.
+- If the API or a proxy answers without the status of an Assembly, for example with an HTML page or with `{}`, creating, getting and cancelling an Assembly now throw a `RequestException`. Before, a `JSONException` was thrown, either at once or later when your code read the response, and an empty status counted as a finished Assembly.
+- If you turned on `setRetryAttemptsRequestException()`, `save(false)` no longer tries again after a connection error once it has started to send an `InputStream`, and throws the error at once. Before, the second attempt sent an empty or incomplete file.
+- `save(false)` now sends an `InputStream` to its end, so it takes until the stream ends. Before, a slow stream, for example from a network connection, was cut off or sent empty without an error.
+- `save(false)` now sends an `InputStream` as a file with its field name as the file name, like resumable uploads do. Before, the API took its content for a text field, so the Assembly did not get the file.
+
 ### 2.5.0 / 2026-12-30
 
 **Fixed**

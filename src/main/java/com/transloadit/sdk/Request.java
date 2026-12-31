@@ -8,6 +8,7 @@ import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import okio.BufferedSink;
 import org.apache.commons.codec.binary.Hex;
 import org.jetbrains.annotations.Nullable;
 import org.joda.time.Instant;
@@ -32,6 +33,7 @@ import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -50,6 +52,7 @@ public class Request {
     private static final long MAX_ERROR_BYTES = 1024 * 1024;
     // Longer waits than the API really asks for are replaced by the default.
     private static final double MAX_RETRY_IN_SECONDS = 3600;
+    private static final String REDIRECT_REFUSED = "Refused to follow a redirect to another host.";
     private Transloadit transloadit;
     private OkHttpClient httpClient = new OkHttpClient();
     private int retryAttemptsRateLimitLeft;
@@ -69,22 +72,24 @@ public class Request {
         this.qualifiedErrorsForRetry = transloadit.getQualifiedErrorsForRetry();
         this.retryDelay = transloadit.getRetryDelay();
         this.version = transloadit.getVersionInfo();
+        refuseRedirectsToOtherHosts();
     }
 
     /**
      * Makes this request fail instead of following a redirect to another scheme, host or port.
      */
-    void refuseRedirectsToOtherHosts() {
+    private void refuseRedirectsToOtherHosts() {
         httpClient = httpClient.newBuilder().addNetworkInterceptor(chain -> {
             Response response = chain.proceed(chain.request());
             String location = response.header("Location");
             if (response.isRedirect() && location != null) {
                 HttpUrl from = chain.request().url();
                 HttpUrl to = from.resolve(location);
-                if (to != null && !(to.scheme().equals(from.scheme()) && to.host().equals(from.host())
+                // It is null for other schemes and invalid addresses.
+                if (to == null || !(to.scheme().equals(from.scheme()) && to.host().equals(from.host())
                         && to.port() == from.port())) {
                     response.close();
-                    throw new IOException("Refused to follow a redirect to another host.");
+                    throw new IOException(REDIRECT_REFUSED);
                 }
             }
             return response;
@@ -151,28 +156,50 @@ public class Request {
             payload.putAll(extraData);
         }
 
+        Map<String, StreamRequestBody> streamBodies = new LinkedHashMap<String, StreamRequestBody>();
+        if (fileStreams != null) {
+            for (Map.Entry<String, InputStream> entry : fileStreams.entrySet()) {
+                streamBodies.put(entry.getKey(), new StreamRequestBody(entry.getValue()));
+            }
+        }
+
         okhttp3.Request request = new okhttp3.Request.Builder().url(getFullUrl(url))
-                .post(getBody(payload, files, fileStreams))
+                .post(getBody(payload, files, streamBodies))
                 .addHeader("Transloadit-Client", this.version)
                 .build();
 
         try {
             Response response = httpClient.newCall(request).execute();
-            // An input stream has already been read and can't be sent again.
-            boolean canRepeat = fileStreams == null || fileStreams.isEmpty();
-            if (retryAttemptsRateLimitLeft > 0 && canRepeat && isRateLimited(response)) {
+            if (retryAttemptsRateLimitLeft > 0 && canRepeat(streamBodies) && isRateLimited(response)) {
                 return retryRateLimit(response, url, params, extraData, files, fileStreams);
             }
 
             return response;
         } catch (IOException e) {
-            if (qualifiedForRetry(e)) {
+            for (StreamRequestBody body : streamBodies.values()) {
+                if (body.getReadError() != null) {
+                    throw new LocalOperationException(body.getReadError());
+                }
+            }
+            if (canRepeat(streamBodies) && qualifiedForRetry(e)) {
                delayBeforeRetry();
                 return post(url, params, extraData, files, fileStreams);
             } else {
                 throw new RequestException(e);
             }
         }
+    }
+
+    /**
+     * Checks whether a request can be sent again. An input stream can't be sent from its start once it has been read.
+     */
+    private static boolean canRepeat(Map<String, StreamRequestBody> streamBodies) {
+        for (StreamRequestBody body : streamBodies.values()) {
+            if (body.hasBeenRead()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -321,11 +348,11 @@ public class Request {
      *
      * @param data data to add to request body
      * @param files files to upload
-     * @param fileStreams fileStreams to upload
+     * @param streamBodies input streams to upload
      * @return {@link RequestBody}
      */
-    private RequestBody getBody(Map<String, String> data, @Nullable Map<String, File> files, @Nullable Map<String,
-            InputStream> fileStreams) throws LocalOperationException {
+    private RequestBody getBody(Map<String, String> data, @Nullable Map<String, File> files,
+                                Map<String, StreamRequestBody> streamBodies) throws LocalOperationException {
         MultipartBody.Builder builder = new MultipartBody.Builder().setType(MultipartBody.FORM);
 
         if (files != null) {
@@ -342,32 +369,45 @@ public class Request {
             }
         }
 
-        if (fileStreams != null) {
-            for (Map.Entry<String, InputStream> entry : fileStreams.entrySet()) {
-                byte[] bytes;
-                InputStream stream = entry.getValue();
-                try {
-                    bytes = new byte[stream.available()];
-                    stream.read(bytes);
-
-                } catch (IOException e) {
-                    throw new LocalOperationException(e);
-                }
-                builder.addFormDataPart(entry.getKey(), null,
-                        RequestBody.create(MediaType.parse("application/octet-stream"), bytes));
-            }
+        for (Map.Entry<String, StreamRequestBody> entry : streamBodies.entrySet()) {
+            // Without a file name, the API takes it for a text field. Resumable uploads use the same name.
+            builder.addFormDataPart(entry.getKey(), entry.getKey(), entry.getValue());
         }
 
         for (Map.Entry<String, String> entry : data.entrySet()) {
             builder.addFormDataPart(entry.getKey(), entry.getValue());
         }
 
-        return builder.build();
+        RequestBody body = builder.build();
+        return streamBodies.isEmpty() ? body : sendOnce(body);
+    }
+
+    /**
+     * Keeps OkHttp from sending a body again on its own. A {@link MultipartBody} does not tell that its parts can only
+     * be sent once.
+     */
+    private static RequestBody sendOnce(final RequestBody body) {
+        return new RequestBody() {
+            @Override
+            public MediaType contentType() {
+                return body.contentType();
+            }
+
+            @Override
+            public boolean isOneShot() {
+                return true;
+            }
+
+            @Override
+            public void writeTo(BufferedSink sink) throws IOException {
+                body.writeTo(sink);
+            }
+        };
     }
 
     private RequestBody getBody(Map<String, String> data, @Nullable Map<String, File> files)
             throws LocalOperationException {
-        return getBody(data, files, null);
+        return getBody(data, files, Collections.<String, StreamRequestBody>emptyMap());
     }
 
     /**
@@ -551,6 +591,10 @@ public class Request {
      * @return true / false
      */
     protected boolean qualifiedForRetry(Exception e) {
+        if (REDIRECT_REFUSED.equals(e.getMessage())) {
+            // The API may have done its work before it redirected.
+            return false;
+        }
         String fullInformation = e.toString();
         for (String s : qualifiedErrorsForRetry) {
             if (fullInformation.contains(s)) {

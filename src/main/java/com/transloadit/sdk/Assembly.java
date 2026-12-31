@@ -16,12 +16,14 @@ import io.tus.java.client.TusUploader;
 // CHECKSTYLE:ON
 import org.jetbrains.annotations.TestOnly;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.util.ArrayList;
@@ -107,7 +109,15 @@ public class Assembly extends OptionsBuilder {
         this.steps = steps;
         this.files = files;
         this.options = options;
-        tusClient = new TusClient();
+        tusClient = new TusClient() {
+            @Override
+            public void prepareConnection(HttpURLConnection connection) {
+                super.prepareConnection(connection);
+                // With http.strictPostRedirect, the upload would continue at an address given by another host. The
+                // host of a redirect is only known after following it, so redirects on the same host are refused too.
+                connection.setInstanceFollowRedirects(false);
+            }
+        };
         tusClient.setHeaders(Collections.singletonMap("Transloadit-Client", transloadit.getVersionInfo()));
         tusURLStore = new SynchronizedURLStore();
         uploads = new ArrayList<TusUpload>();
@@ -155,6 +165,7 @@ public class Assembly extends OptionsBuilder {
      * {@link java.io.File Files} will be replaced.
      * An input stream cannot be read again, so its upload is only continued after an error if nothing had been read
      * for the failed request. Uploads of a {@link java.io.File} are always continued.
+     * Without resumable uploads, the stream is sent to its end, so saving the Assembly takes until the stream ends.
      * Before the Assembly is saved again, a stream which was already read must be replaced with this method.
      *
      * @param inputStream {@link InputStream} the file to be uploaded.
@@ -301,13 +312,22 @@ public class Assembly extends OptionsBuilder {
         }
 
         startedSave = null;
-        AssemblyResponse response = new AssemblyResponse(
-                createRequest().post(obtainUploadUrlSuffix(), options, null, files, fileStreams));
-        if (shouldWaitWithSSE() && !response.isFinished()) {
-            listenToServerSentEvents(response);
+        AssemblyResponse response = Transloadit.checkAssembly(new AssemblyResponse(
+                createRequest().post(getCreationUrl(), options, null, files, fileStreams)));
+        try {
+            if (shouldWaitWithSSE() && !response.isFinished()) {
+                listenToServerSentEvents(response);
+            }
+        } catch (JSONException e) {
+            throw Transloadit.missingAssembly(response, e);
         }
 
         return shouldWaitWithoutSSE() ? waitTillComplete(response) : response;
+    }
+
+    private String getCreationUrl() {
+        // Otherwise the API answers with a redirect if the Template or the options contain a redirect_url.
+        return obtainUploadUrlSuffix() + "?redirect=false";
     }
 
     private Request createRequest() throws LocalOperationException {
@@ -323,24 +343,26 @@ public class Assembly extends OptionsBuilder {
         Map<String, String> tusOptions = new HashMap<String, String>();
         tusOptions.put("tus_num_expected_upload_files", Integer.toString(getNumberOfFiles()));
 
-        AssemblyResponse response = new AssemblyResponse(
-                request.post(obtainUploadUrlSuffix(), options, tusOptions, null, null), true);
-
-        // check if the assembly returned an error
-        if (response.hasError()) {
-            throw new RequestException("Request to Assembly failed: " + response.json().getString("error"));
-        }
-
-        if (save.isAborted) {
-            return response;
-        }
-
-        if (shouldWaitWithSSE()) {
-            save.eventsource = listenToServerSentEvents(response);
-        }
+        AssemblyResponse response = Transloadit.checkAssembly(new AssemblyResponse(
+                request.post(getCreationUrl(), options, tusOptions, null, null), true));
 
         try {
+            // check if the assembly returned an error
+            if (response.hasError()) {
+                throw new RequestException("Request to Assembly failed: " + response.json().getString("error"));
+            }
+
+            if (save.isAborted) {
+                return response;
+            }
+
+            if (shouldWaitWithSSE()) {
+                save.eventsource = listenToServerSentEvents(response);
+            }
+
             handleTusUpload(response);
+        } catch (JSONException e) {
+            throw Transloadit.missingAssembly(response, e);
         } catch (IOException e) {
             throw new LocalOperationException(e);
         } catch (ProtocolException e) {
@@ -749,6 +771,8 @@ public class Assembly extends OptionsBuilder {
             }
         } catch (InterruptedException e) {
             throw new LocalOperationException(e);
+        } catch (JSONException e) {
+            throw Transloadit.missingAssembly(response, e);
         }
 
         Exception failure = save == null || response.isFinished() ? null : save.failure.get();

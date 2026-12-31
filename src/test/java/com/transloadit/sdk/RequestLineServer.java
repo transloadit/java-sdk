@@ -30,7 +30,7 @@ class RequestLineServer implements AutoCloseable {
     RequestLineServer(String scheme, ServerSocketFactory socketFactory) throws IOException {
         this.scheme = scheme;
         this.socket = socketFactory.createServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
-        respondWith("200 OK", "", "{}");
+        respondWith("200 OK", "", "{\"ok\":\"ASSEMBLY_COMPLETED\"}");
         Thread thread = new Thread(this::serve);
         thread.setDaemon(true);
         thread.start();

@@ -8,6 +8,8 @@ import com.transloadit.sdk.response.Response;
 import org.apache.commons.codec.binary.Hex;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -292,6 +294,8 @@ public class Transloadit {
      * All retry attempts are made in addition to those made by the HTTP library. As a result the effective number
      * of retries can be higher. Also this value should be handled with care as fast failing could be a wanted
      * behaviour.
+     * Once an {@link java.io.InputStream} is being sent without resumable uploads, that request is not retried, because
+     * the stream can't be read again.
      * @param retryAttemptsRequestException Number of extra retry attempts
      */
     public void setRetryAttemptsRequestException(int retryAttemptsRequestException) {
@@ -338,7 +342,7 @@ public class Transloadit {
      */
     public AssemblyResponse getAssembly(String id) throws RequestException, LocalOperationException {
         Request request = new Request(this);
-        return new AssemblyResponse(request.get("/assemblies/" + Request.escapePathSegment(id)));
+        return checkAssembly(new AssemblyResponse(request.get("/assemblies/" + Request.escapePathSegment(id))));
     }
 
     /**
@@ -353,8 +357,7 @@ public class Transloadit {
             throws RequestException, LocalOperationException {
         String assemblyUrl = checkAssemblyUrl(url);
         Request request = new Request(this);
-        request.refuseRedirectsToOtherHosts();
-        return new AssemblyResponse(request.get(assemblyUrl));
+        return checkAssembly(new AssemblyResponse(request.get(assemblyUrl)));
     }
 
     /**
@@ -369,8 +372,45 @@ public class Transloadit {
             throws RequestException, LocalOperationException {
         String assemblyUrl = checkAssemblyUrl(url);
         Request request = new Request(this);
-        request.refuseRedirectsToOtherHosts();
-        return new AssemblyResponse(request.delete(assemblyUrl, new HashMap<String, Object>()));
+        return checkAssembly(new AssemblyResponse(request.delete(assemblyUrl, new HashMap<String, Object>())));
+    }
+
+    /**
+     * Checks that an answer of the API contains the status of an Assembly or an error.
+     *
+     * @param response answer of the API.
+     * @return the same response.
+     * @throws RequestException if it contains anything else, for example the HTML page of a proxy.
+     */
+    static AssemblyResponse checkAssembly(AssemblyResponse response) throws RequestException {
+        JSONObject json;
+        try {
+            json = response.json();
+        } catch (JSONException e) {
+            throw missingAssembly(response, e);
+        }
+        if (!isText(json.opt("ok")) && !isText(json.opt("error"))) {
+            throw missingAssembly(response, null);
+        }
+        return response;
+    }
+
+    private static boolean isText(@Nullable Object value) {
+        return value instanceof String && !((String) value).trim().isEmpty();
+    }
+
+    /**
+     * Creates the exception for an answer which does not contain the expected details of an Assembly.
+     *
+     * @param response answer of the API.
+     * @param cause    the reason, or null.
+     * @return the exception to throw.
+     */
+    static RequestException missingAssembly(AssemblyResponse response, @Nullable JSONException cause) {
+        RequestException exception = new RequestException("The API answered with HTTP status " + response.status()
+                + ", but without the expected details of an Assembly.");
+        exception.initCause(cause);
+        return exception;
     }
 
     /**
@@ -606,9 +646,9 @@ public class Transloadit {
                 throw new LocalOperationException("Cannot sign Smart CDN URLs without a secret");
             }
 
-            String workspaceSlug = URLEncoder.encode(workspace, StandardCharsets.UTF_8.name());
-            String templateSlug = URLEncoder.encode(template, StandardCharsets.UTF_8.name());
-            String inputField = URLEncoder.encode(input, StandardCharsets.UTF_8.name());
+            String workspaceSlug = encodePathPart(workspace);
+            String templateSlug = encodePathPart(template);
+            String inputField = encodePathPart(input);
 
             // Use TreeMap to ensure keys in URL params are sorted.
             SortedMap<String, List<String>> params = new TreeMap<>();
@@ -617,6 +657,7 @@ public class Transloadit {
             }
             params.put("auth_key", Collections.singletonList(this.key));
             params.put("exp", Collections.singletonList(String.valueOf(expiresAt)));
+            params.remove("sig"); // Added below.
 
             List<String> queryParts = new ArrayList<>(params.size());
             for (Map.Entry<String, List<String>> entry : params.entrySet()) {
@@ -644,5 +685,23 @@ public class Transloadit {
         } catch (UnsupportedEncodingException | NoSuchAlgorithmException | InvalidKeyException e) {
             throw new LocalOperationException("Failed to create signature: " + e.getMessage());
         }
+    }
+
+    /**
+     * Encodes a part of a URL path like encodeURIComponent in JavaScript.
+     *
+     * @param part Unencoded part of the path
+     * @return The encoded part
+     * @throws UnsupportedEncodingException if UTF-8 is not supported
+     */
+    private static String encodePathPart(String part) throws UnsupportedEncodingException {
+        // URLEncoder uses form encoding, which differs for these characters only.
+        return URLEncoder.encode(part, StandardCharsets.UTF_8.name())
+                .replace("+", "%20")
+                .replace("%21", "!")
+                .replace("%27", "'")
+                .replace("%28", "(")
+                .replace("%29", ")")
+                .replace("%7E", "~");
     }
 }

@@ -425,5 +425,91 @@ public class TransloaditTest extends MockHttpService {
         String expectedUrl = "https://foo_workspace.tlcdn.com/foo_template/foo%2Finput?aaa=42&aaa=21&auth_key=foo_key&exp=1714525200000&foo=bar&sig=sha256%3A9a8df3bb28eea621b46ec808a250b7903b2546be7e66c048956d4f30b8da7519";
         Assertions.assertEquals(expectedUrl, url);
     }
-}
 
+    /**
+     * File names with special characters are encoded like in the JavaScript implementation, which produced the
+     * expected URLs.
+     */
+    @Test
+    @SuppressWarnings("checkstyle:linelength")
+    public void getSignedSmartCDNUrlEncodesInput() throws LocalOperationException {
+        assertSmartCDNUrlForInput("my holiday photo (1).jpg",
+                "my%20holiday%20photo%20(1).jpg", "d2b2404772e4022aff49ce26805a4971635ef698cbfaa2543da49e0397099462");
+        assertSmartCDNUrlForInput("it's*great!.jpg",
+                "it's*great!.jpg", "f8e8f275d8739f506e616dd56aa0da5654343f6cc0ab72e0108674116175b0c2");
+        assertSmartCDNUrlForInput("a+b~c&d=e%f%20g.jpg",
+                "a%2Bb~c%26d%3De%25f%2520g.jpg", "25bfcd86f556151c738e1000ef40d2386ec03f06fbd3f1274622a0bb594791de");
+        assertSmartCDNUrlForInput("/a//b c/",
+                "%2Fa%2F%2Fb%20c%2F", "065369e3cd7dfa905d516fe1f49a3e0b6c62814b7052a1754832826ed0cb510d");
+        assertSmartCDNUrlForInput("\u00fcber/\u65e5\u672c.jpg",
+                "%C3%BCber%2F%E6%97%A5%E6%9C%AC.jpg", "10b27a6df2cd4fd810ec87b3cc01d8199881272f4a788b1c325b0448ba08d71e");
+        assertSmartCDNUrlForInput("\ud83d\ude00.jpg",
+                "%F0%9F%98%80.jpg", "e9ff4022b0935c19b312c19f2c6513b3c0647238cb68aaca0df2665436d0ddd0");
+        assertSmartCDNUrlForInput("",
+                "", "419c7d4d49bbb1703399cd006dc72d012d717fc8c7973736eb49bf8560772424");
+        assertSmartCDNUrlForInput("a?b#c:d@e$f,g;h\"i<j>[k]\\l|m^n`o{p}\n\t-_.",
+                "a%3Fb%23c%3Ad%40e%24f%2Cg%3Bh%22i%3Cj%3E%5Bk%5D%5Cl%7Cm%5En%60o%7Bp%7D%0A%09-_.", "d8b209b735d3bd72b517da0f2c597a028fbfe97550d4a45dd9ab82b62793db66");
+    }
+
+    private void assertSmartCDNUrlForInput(String input, String encodedInput, String signature) throws LocalOperationException {
+        Transloadit client = new Transloadit("foo_key", "foo_secret");
+        String url = client.getSignedSmartCDNUrl("foo_workspace", "foo_template", input, null, 1714525200000L);
+        Assertions.assertEquals("https://foo_workspace.tlcdn.com/foo_template/" + encodedInput
+                + "?auth_key=foo_key&exp=1714525200000&sig=sha256%3A" + signature, url);
+    }
+
+    /**
+     * The workspace and the Template are encoded in the same way as the input.
+     */
+    @Test
+    @SuppressWarnings("checkstyle:linelength")
+    public void getSignedSmartCDNUrlEncodesWorkspaceAndTemplate() throws LocalOperationException {
+        Transloadit client = new Transloadit("foo_key", "foo_secret");
+        String url = client.getSignedSmartCDNUrl("my work (1)~", "my tpl!'*+(2)~", "foo/input", null, 1714525200000L);
+        String expectedUrl = "https://my%20work%20(1)~.tlcdn.com/my%20tpl!'*%2B(2)~/foo%2Finput?auth_key=foo_key&exp=1714525200000&sig=sha256%3A43e82a54d4a7e8b5cbdf2d63512dac3b23b2fd6ab58c4728e682e133397cc8a0";
+        Assertions.assertEquals(expectedUrl, url);
+    }
+
+    /**
+     * Query parameters use form encoding, are sorted by name and keep the order of repeated values.
+     */
+    @Test
+    @SuppressWarnings("checkstyle:linelength")
+    public void getSignedSmartCDNUrlEncodesAndSortsParams() throws LocalOperationException {
+        Transloadit client = new Transloadit("foo_key", "foo_secret");
+        Map<String, List<String>> params = new HashMap<>();
+        params.put("z key(1)~", Collections.singletonList("a b(c)!'*+~&=%/%20"));
+        params.put("\u00fc", Collections.singletonList("\u65e5\u672c \ud83d\ude00"));
+        params.put("empty", Collections.singletonList(""));
+        params.put("rep", Arrays.asList("b", "a", "", "b"));
+        params.put("none", Collections.emptyList());
+        params.put("B", Collections.singletonList("1"));
+        params.put("a", Collections.singletonList("2"));
+        params.put("\ue000", Collections.singletonList("bmp"));
+        params.put("\ud83d\ude00", Collections.singletonList("emoji"));
+        params.put("a b", Collections.singletonList("3"));
+        params.put("a+b", Collections.singletonList("4"));
+        params.put("a-b", Collections.singletonList("5"));
+        params.put("", Collections.singletonList("nokey"));
+
+        String url = client.getSignedSmartCDNUrl("foo_workspace", "foo_template", "foo/input", params, 1714525200000L);
+        String expectedUrl = "https://foo_workspace.tlcdn.com/foo_template/foo%2Finput?=nokey&B=1&a=2&a+b=3&a%2Bb=4&a-b=5&auth_key=foo_key&empty=&exp=1714525200000&rep=b&rep=a&rep=&rep=b&z+key%281%29%7E=a+b%28c%29%21%27*%2B%7E%26%3D%25%2F%2520&%C3%BC=%E6%97%A5%E6%9C%AC+%F0%9F%98%80&%F0%9F%98%80=emoji&%EE%80%80=bmp&sig=sha256%3A070c666a254db3c1c19370e55943679869cb715e127c8da980d65a652f4a1452";
+        Assertions.assertEquals(expectedUrl, url);
+    }
+
+    /**
+     * Values for the reserved parameters are replaced.
+     */
+    @Test
+    public void getSignedSmartCDNUrlReplacesReservedParams() throws LocalOperationException {
+        Transloadit client = new Transloadit("foo_key", "foo_secret");
+        Map<String, List<String>> params = new HashMap<>();
+        params.put("sig", Arrays.asList("x", "y"));
+        params.put("auth_key", Collections.singletonList("x"));
+        params.put("exp", Collections.singletonList("1"));
+
+        Assertions.assertEquals(
+                client.getSignedSmartCDNUrl("foo_workspace", "foo_template", "foo/input", null, 1714525200000L),
+                client.getSignedSmartCDNUrl("foo_workspace", "foo_template", "foo/input", params, 1714525200000L));
+    }
+}

@@ -75,6 +75,8 @@ class LocalTusServer implements AutoCloseable {
     volatile CountDownLatch finishUpdates;
     // If set, requests for the update stream fail.
     volatile boolean refuseUpdates;
+    // The redirect_url of the Template. Like the API, the server then redirects unless the query prevents it.
+    volatile String redirectUrl;
     // Called before the server answers a request asking for an offset.
     volatile Runnable beforeOffset = () -> { };
     final AtomicInteger openUpdateStreams = new AtomicInteger();
@@ -130,7 +132,11 @@ class LocalTusServer implements AutoCloseable {
         byte[] body = ("{\"ok\":\"ASSEMBLY_UPLOADING\",\"assembly_url\":\"" + url + "\",\"assembly_ssl_url\":\"" + url
                 + "\",\"tus_url\":\"" + getUrl() + "/files\",\"update_stream_url\":\"" + getUrl()
                 + "/updates\"}").getBytes(StandardCharsets.UTF_8);
-        exchange.sendResponseHeaders(200, body.length);
+        boolean isRedirect = redirectUrl != null && !"redirect=false".equals(exchange.getRequestURI().getQuery());
+        if (isRedirect) {
+            exchange.getResponseHeaders().set("Location", redirectUrl);
+        }
+        exchange.sendResponseHeaders(isRedirect ? 302 : 200, body.length);
         exchange.getResponseBody().write(body);
         exchange.close();
     }

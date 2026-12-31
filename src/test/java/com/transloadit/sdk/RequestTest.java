@@ -14,14 +14,19 @@ import org.mockserver.junit.jupiter.MockServerSettings;
 import org.mockserver.matchers.Times;
 import org.mockserver.model.HttpRequest;
 import org.mockserver.model.HttpResponse;
+import org.mockserver.model.StringBody;
 
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Collections;
 import java.util.HashMap;
 
 import static org.mockserver.model.HttpError.error;
@@ -244,6 +249,45 @@ public class RequestTest extends MockHttpService {
                 .withPath("/foo").withMethod("DELETE"), Times.exactly(3)).error(
                 error().withDropConnection(true));
         testRequest.delete("/foo", new HashMap<String, Object>());
+    }
+
+    /**
+     * A retry after an exception must send the same files again. An input stream was used up by the first request, so
+     * that request is not repeated.
+     *
+     * @throws Exception if the test file can't be written or a request fails.
+     */
+    @Test
+    public void retryOnlySendsCompleteFiles() throws Exception {
+        Transloadit client = new Transloadit("KEY", "SECRET", "http://localhost:" + PORT);
+        client.setQualifiedErrorsForRetry(new ArrayList<String>(Collections.singletonList("java.io.IOException")));
+        client.setRetryAttemptsRequestException(1);
+        // Requests with the content fail, those without it would succeed.
+        mockServerClient.when(HttpRequest.request().withPath("/upload")
+                .withBody(StringBody.subString("CONTENT"))).error(error().withDropConnection(true));
+        mockServerClient.when(HttpRequest.request().withPath("/upload"))
+                .respond(HttpResponse.response().withStatusCode(200));
+
+        InputStream stream = new ByteArrayInputStream("CONTENT".getBytes(StandardCharsets.UTF_8));
+        Request streamRequest = new Request(client);
+        Assertions.assertThrows(RequestException.class, () -> streamRequest.post("/upload",
+                new HashMap<String, Object>(), null, null, Collections.singletonMap("file", stream)));
+        Assertions.assertEquals(1, streamRequest.retryAttemptsRequestExceptionLeft);
+
+        // Files are read again for each attempt.
+        File file = File.createTempFile("retry", ".txt");
+        try {
+            Files.write(file.toPath(), "CONTENT".getBytes(StandardCharsets.UTF_8));
+            Request fileRequest = new Request(client);
+            Assertions.assertThrows(RequestException.class, () -> fileRequest.post("/upload",
+                    new HashMap<String, Object>(), null, Collections.singletonMap("file", file), null));
+            Assertions.assertEquals(0, fileRequest.retryAttemptsRequestExceptionLeft);
+        } finally {
+            Files.delete(file.toPath());
+        }
+        for (HttpRequest recorded : mockServerClient.retrieveRecordedRequests(HttpRequest.request("/upload"))) {
+            Assertions.assertTrue(recorded.getBodyAsString().contains("CONTENT"));
+        }
     }
 
     /**
